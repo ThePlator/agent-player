@@ -544,7 +544,7 @@ def _vesper_running() -> bool:
     now = time.time()
     if now - _vesper_seen[0] > 15:
         try:
-            found = subprocess.run(["pgrep", "-f", "Vesper.app/Contents/MacOS/Vesper$"], capture_output=True, timeout=2).returncode == 0
+            found = subprocess.run(["pgrep", "-f", r"Vesper.app/Contents/MacOS/Vesper$|-m vesper_linux"], capture_output=True, timeout=2).returncode == 0
         except (OSError, subprocess.SubprocessError):
             found = False
         _vesper_seen[:] = [now, 1.0 if found else 0.0]

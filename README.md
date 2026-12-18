@@ -29,6 +29,29 @@ Coming next: the native **Vesper Mac app** (Swift), modelled on OpenAI's Skydive
 - small side cards when something changes, and "take me there / take me back" by voice
 - WhatsApp and Telegram stay permanently off-limits
 
+## Vesper on Linux
+
+`vesper_linux/` is the Linux version of the Vesper voice companion, written in Python and Qt. It asks the same server for answers, so start Agent Player first.
+
+```
+sudo apt install libportaudio2 libxcb-cursor0 espeak-ng xdotool libnotify-bin
+./run.sh            # in one terminal
+./vesper.sh         # in another: an orb appears in the bottom-right corner
+./vesper.sh check   # what works on this laptop: server, keys, microphone, speech, desktop
+./vesper.sh shortcut  # GNOME: Ctrl+Alt+Space talks to Vesper (other desktops: it prints the steps)
+./vesper.sh install --autostart  # app menu entry, and start at login
+```
+
+- **Talk:** click the orb or press the shortcut, then ask ("kya pending hai", "take me there", "wapas le chalo"). It stops listening when you pause; press again to finish early or to cut off a reply.
+- **Type:** if no speech engine is set up, clicking the orb opens a text box. Right-click → *Type a question…* always works.
+- **Cards** appear above the orb when an agent needs you, finishes or gets stuck. Request cards have one-click options, sent after a 4-second countdown you can cancel. There's also **Open** (the dashboard) and **Take me there** (your editor).
+- **Speech in:**
+  - `DEEPGRAM_API_KEY` in `.env` uses Deepgram Nova-3, tuned for Hinglish.
+  - Without a key: `.venv/bin/pip install faster-whisper` runs Whisper offline on the laptop. It downloads a model on first use.
+- **Speech out:** ElevenLabs with `ELEVENLABS_API_KEY` (choose the voice from the menu), else Deepgram Aura, else `espeak-ng`.
+- **Wayland:** Vesper runs through XWayland so the orb can stay on top and be placed. Apps can't grab global keys on Wayland, so the shortcut is a system shortcut that runs `./vesper.sh talk`.
+- **Not in the Linux version yet** (tracked in issue #9): the "Vesper" wake word, hands-free sessions, talking over a reply without a key press (echo cancellation), and the animated chips.
+
 ## Goals first
 
 **Goals** (home, `#/`): every active session as one card, in plain words, in four columns: **Needs you · Working · Done, review it · Stuck or stopped**.
