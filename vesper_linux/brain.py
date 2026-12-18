@@ -69,12 +69,20 @@ class Brain:
             return Reply(e.explanation, ok=False)
         reply = Reply(str(ans.get("answer") or ""), list(ans.get("session_ids") or []), str(ans.get("action") or "none"),
                       cost=float(ans.get("cost") or 0))
+        if reply.action == "computer":  # the app hands it to the computer agent and records the outcome
+            reply.session_ids = []
+            return reply
         self.history += [{"role": "user", "text": question}, {"role": "assistant", "text": reply.text}]
         self.history = self.history[-10:]
         note = self.act(reply.action, reply.session_ids[0] if reply.session_ids else None)
         if note:
             reply.text = f"{reply.text} {note}".strip()
         return reply
+
+    def remember(self, question: str, outcome: str) -> None:
+        """What the computer agent did, so a follow-up question ("kya hua?") has context."""
+        self.history += [{"role": "user", "text": question}, {"role": "assistant", "text": outcome[:600]}]
+        self.history = self.history[-10:]
 
     def act(self, action: str, sid: str | None) -> str | None:
         """Carries out open / focus / back. Returns a line to add when it couldn't."""

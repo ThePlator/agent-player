@@ -63,7 +63,7 @@ class AgentPlayer:
         return res.get("items", []) if isinstance(res, dict) else res or []
 
     def ask(self, question: str, history: list[dict]) -> dict:
-        return self._req("/api/vesper/ask", {"q": question[:2000], "history": history[-10:]}, timeout=100)
+        return self._req("/api/vesper/ask", {"q": question[:2000], "history": history[-10:], "computer": True}, timeout=100)
 
     def focus(self, cwd: str) -> dict:
         return self._req("/api/focus", {"cwd": cwd})

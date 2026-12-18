@@ -17,7 +17,8 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
 from . import approval, config
-from .brain import Brain, Reply
+from .agent import Cancelled, ComputerAgent, Unavailable
+from .brain import Brain, Reply, is_stop
 from .control import send_command, socket_path
 from .hear import HearError, Hearing
 from .server import AgentPlayer, ServerError
@@ -38,6 +39,7 @@ class Vesper(QObject):
     command_received = pyqtSignal(str)
     sent = pyqtSignal(str, str)
     approval_requested = pyqtSignal(object, str)
+    stepped = pyqtSignal(str)
 
     def __init__(self, app: QApplication):
         super().__init__()
@@ -49,6 +51,7 @@ class Vesper(QObject):
         self.brain = Brain(self.server, self.watcher.sessions)
         self.hearing = Hearing(self.keys, self.settings, on_level=self.level_changed.emit, on_partial=self.heard_partial.emit)
         self.speaker = Speaker(self.keys, self.settings)
+        self.computer = ComputerAgent()
         self.stop = threading.Event()
         self.listen_stop: threading.Event | None = None
         self.thinking = False
@@ -80,6 +83,7 @@ class Vesper(QObject):
         self.command_received.connect(self.on_command)
         self.sent.connect(self.on_sent)
         self.approval_requested.connect(self.on_approval)
+        self.stepped.connect(self.on_step)
 
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -284,7 +288,7 @@ class Vesper(QObject):
             return
         if self.speaking:
             self.speaker.stop()
-        if self.thinking and not self.approval:
+        if self.thinking and not self.approval and not self.computer.working:
             return
         stop = threading.Event()
         self.listen_stop = stop
@@ -333,6 +337,11 @@ class Vesper(QObject):
 
     def ask(self, text: str) -> None:
         if self.thinking:
+            if self.computer.working:  # while it works: "ruk" stops it, anything else steers it
+                if is_stop(text):
+                    self.computer.stop()
+                else:
+                    self.steer(text)
             return
         self.turn += 1
         turn = self.turn
@@ -345,13 +354,62 @@ class Vesper(QObject):
         def work():
             try:
                 reply = self.brain.turn(text)
+                if reply.action == "computer":
+                    reply = self.on_computer(text, turn)
             except Exception as e:
                 reply = Reply(f"Something went wrong: {e}", ok=False)
+            if reply is None or turn != self.turn:
+                return  # a newer request took over
             self.thinking = False
             self.replied.emit(reply, str(turn))
             self.state_changed.emit()
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- the computer agent ----
+    def on_computer(self, text: str, turn: int) -> Reply | None:
+        """Runs on a worker thread. None when a newer request took over."""
+        missing = ComputerAgent.available()
+        if missing:
+            return Reply(missing, ok=False)
+        self.stepped.emit("working…")
+        try:
+            out = self.computer.run(text, step=self.stepped.emit)
+        except Cancelled:
+            return Reply("", action="stop") if turn == self.turn else None
+        except Unavailable as e:
+            return Reply(str(e), ok=False)
+        self.brain.remember(text, out)
+        if out == "SKIP":
+            return Reply("", action="stop")
+        if out in ("DONE", ""):
+            return Reply("Done.", action="done")
+        return Reply(out)
+
+    def steer(self, text: str) -> None:
+        self.turn += 1
+        turn = self.turn
+        card = self.cards.find("turn") or self.cards.add(Card("answer", key="turn"))
+        card.add_line(f"You: {text}", "you")
+        card.where.setText("working…")
+
+        def work():
+            try:
+                reply = self.on_computer(text, turn)
+            except Exception as e:
+                reply = Reply(f"Something went wrong: {e}", ok=False)
+            if reply is None or turn != self.turn:
+                return
+            self.thinking = False
+            self.replied.emit(reply, str(turn))
+            self.state_changed.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_step(self, text: str) -> None:
+        card = self.cards.find("turn")
+        if card:
+            card.where.setText(text[:60])
 
     def on_reply(self, reply: Reply, turn: str) -> None:
         card = self.cards.find("turn")
@@ -378,9 +436,9 @@ class Vesper(QObject):
             buttons.append(("Take me there", lambda: self.run_bg(lambda: self.brain.act("focus", first)), False))
         card.set_buttons(buttons)
         card.key = f"answer:{turn}"
-        card.expire_in(60)
+        card.expire_in(8 if reply.action == "done" else 60)
         self.cards.refresh()
-        if self.settings["speak"]:
+        if self.settings["speak"] and reply.action != "done":
             self.say(reply.text)
 
     def on_failed(self, message: str) -> None:
@@ -473,6 +531,7 @@ class Vesper(QObject):
             if self.listen_stop:
                 self.listen_stop.set()
             self.speaker.stop()
+            self.computer.stop()
         elif cmd == "ask" and arg:
             self.ask(arg)
         elif cmd == "approval-listen":
@@ -489,6 +548,7 @@ class Vesper(QObject):
     def quit(self) -> None:
         self.stop.set()
         self.speaker.stop()
+        self.computer.shutdown()
         if self.listen_stop:
             self.listen_stop.set()
         self.app.quit()
