@@ -1,0 +1,416 @@
+"""Vesper's controller: wires the server, the watcher, speech in and out, and the windows.
+
+Threads do the slow work (network, microphone, speech); Qt signals bring their results to the
+UI thread. A Unix socket lets `./vesper.sh talk` (bound to a keyboard shortcut) reach the
+running app, which is how push-to-talk works on Wayland, where apps can't grab global keys.
+"""
+
+from __future__ import annotations
+
+import os
+import socket
+import threading
+import time
+
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+from PyQt6.QtWidgets import QApplication
+
+from . import config
+from .brain import Brain, Reply
+from .control import send_command, socket_path
+from .hear import HearError, Hearing
+from .server import AgentPlayer, ServerError
+from .signals import NEEDS, Watcher, spoken
+from .speak import Speaker
+from .ui import AskBox, Card, CardStack, Orb, build_menu, load_fonts, tray_icon
+
+
+class Vesper(QObject):
+    sessions_arrived = pyqtSignal(object, bool)
+    online_changed = pyqtSignal(bool)
+    level_changed = pyqtSignal(float)
+    heard_partial = pyqtSignal(str)
+    heard = pyqtSignal(str)
+    replied = pyqtSignal(object, str)
+    failed = pyqtSignal(str)
+    state_changed = pyqtSignal()
+    command_received = pyqtSignal(str)
+    sent = pyqtSignal(str, str)
+
+    def __init__(self, app: QApplication):
+        super().__init__()
+        self.app = app
+        self.settings = config.Settings()
+        self.keys = config.keys()
+        self.server = AgentPlayer()
+        self.watcher = Watcher()
+        self.brain = Brain(self.server, self.watcher.sessions)
+        self.hearing = Hearing(self.keys, self.settings, on_level=self.level_changed.emit, on_partial=self.heard_partial.emit)
+        self.speaker = Speaker(self.keys, self.settings)
+        self.stop = threading.Event()
+        self.listen_stop: threading.Event | None = None
+        self.thinking = False
+        self.speaking = False
+        self.turn = 0
+
+        load_fonts()
+        self.orb = Orb()
+        self.cards = CardStack(self.orb)
+        self.ask_box = AskBox(self.orb)
+        self.cards.ask_box = self.ask_box
+        self.ask_box.toggled.connect(self.cards.place)
+        self.place_orb()
+        self.orb.clicked.connect(self.talk_or_type)
+        self.orb.menu_requested.connect(lambda pos: build_menu(self.orb, self).exec(pos))
+        self.orb.moved.connect(self.remember_orb)
+        self.ask_box.asked.connect(self.ask)
+        self.tray = tray_icon(self)
+
+        self.sessions_arrived.connect(self.on_sessions)
+        self.online_changed.connect(self.orb.set_offline)
+        self.level_changed.connect(self.orb.set_level)
+        self.heard_partial.connect(self.on_partial)
+        self.heard.connect(self.on_heard)
+        self.replied.connect(self.on_reply)
+        self.failed.connect(self.on_failed)
+        self.state_changed.connect(self.show_state)
+        self.command_received.connect(self.on_command)
+        self.sent.connect(self.on_sent)
+
+        self.orb.show()
+        threading.Thread(target=self.watch, daemon=True).start()
+        threading.Thread(target=self.serve_commands, daemon=True).start()
+
+    # ---- windows ----
+    def place_orb(self) -> None:
+        pos = self.settings["orb"]
+        screen = self.app.primaryScreen().availableGeometry()
+        if isinstance(pos, list) and len(pos) == 2 and any(s.availableGeometry().contains(*pos) for s in self.app.screens()):
+            self.orb.move(*pos)
+        else:
+            self.orb.move(screen.right() - self.orb.width() - 24, screen.bottom() - self.orb.height() - 24)
+
+    def remember_orb(self) -> None:
+        if not hasattr(self, "_save_orb"):
+            self._save_orb = QTimer(self, singleShot=True, interval=600)
+            self._save_orb.timeout.connect(lambda: self.settings.set("orb", [self.orb.x(), self.orb.y()]))
+        self._save_orb.start()
+
+    def show_state(self) -> None:
+        self.orb.set_state("listening" if self.listen_stop else "thinking" if self.thinking else "speaking" if self.speaking else "idle")
+
+    # ---- the server's live sessions ----
+    def watch(self) -> None:
+        delay = 1.0
+        online = None
+        while not self.stop.is_set():
+            try:
+                items = self.server.sessions()
+                if online is not True:
+                    online = True
+                    self.online_changed.emit(False)
+                self.sessions_arrived.emit(items, True)
+                delay = 1.0
+                for ev in self.server.events(self.stop):
+                    if ev.get("type") == "sessions":
+                        self.sessions_arrived.emit(ev.get("items") or [], bool(ev.get("full")))
+            except ServerError:
+                if online is not False:
+                    online = False
+                    self.online_changed.emit(True)
+            self.stop.wait(delay)
+            delay = min(delay * 2, 10.0)
+
+    def on_sessions(self, items: list, full: bool) -> None:
+        for c in self.watcher.update(items, full):
+            self.session_card(c)
+            if self.settings["announce"] and not (self.listen_stop or self.thinking or self.speaking):
+                self.say(spoken(c))
+        for card in list(self.cards.cards):  # a request card goes once the session moves on
+            if card.kind == NEEDS and card.key and not self.watcher.still_needs(card.key.removeprefix("s:")):
+                self.cards.remove(card)
+        self.orb.set_badge(len(self.watcher.waiting()))
+
+    def session_card(self, c: dict) -> Card:
+        card = Card(c["kind"], c["project"], key="s:" + c["sid"])
+        if c["task"]:
+            card.add_line(c["task"], "task")
+        card.add_line(c["line"])
+        if c.get("review"):
+            card.add_line("Check before you trust it: " + c["review"], "note")
+        buttons = [(o, lambda _=False, o=o: self.confirm_option(card, c, o), True) for o in c["options"]]
+        buttons.append(("Open", lambda: self.brain.open_page(f"#/s/{c['sid']}"), False))
+        if c.get("cwd"):
+            buttons.append(("Take me there", lambda: self.run_bg(lambda: self.server.focus(c["cwd"])), False))
+        card.set_buttons(buttons)
+        self.cards.add(card)
+        if c["kind"] != NEEDS:
+            card.expire_in(20 if c["kind"] == "done" else 40)
+        return card
+
+    def show_waiting(self) -> None:
+        waiting = self.watcher.waiting()
+        if not waiting:
+            card = self.cards.add(Card("answer", "", key="waiting"))
+            card.add_line("Nothing is waiting for you right now.")
+            card.expire_in(6)
+            return
+        for c in reversed(waiting):
+            self.session_card(c)
+
+    # ---- one-click options: a 4-second countdown you can cancel, then the reply goes to the session ----
+    def confirm_option(self, card: Card, c: dict, option: str) -> None:
+        left = [4]
+        note = card.add_line("", "note")
+        timer = QTimer(card, interval=1000)
+
+        def cancel():
+            timer.stop()
+            note.deleteLater()
+            card.lines.remove(note)
+            self.session_card(c)
+
+        def tick():
+            if left[0] == 0:
+                timer.stop()
+                note.setText(f"Sending “{option}”…")
+                card.set_buttons([])
+                fork = time.time() * 1000 - (c.get("updatedAt") or 0) < 3600_000  # probably open in your editor
+                self.run_bg(lambda: self.server.reply(c["sid"], option, fork),
+                            done=lambda: self.sent.emit(card.key or "", "Sent. It continues in a copy of the session (your editor keeps the original)."
+                                                         if fork else "Sent to the session."))
+                return
+            note.setText(f"Sending “{option}” in {left[0]}…")
+            left[0] -= 1
+
+        card.set_buttons([("Cancel", cancel, False)])
+        timer.timeout.connect(tick)
+        tick()
+        timer.start()
+
+    def on_sent(self, key: str, text: str) -> None:
+        card = self.cards.find(key)
+        if card:
+            card.lines[-1].setText(text)
+            card.expire_in(5)
+
+    # ---- talking ----
+    def talk_or_type(self) -> None:
+        if self.hearing.engine() or self.listen_stop or self.speaking:
+            self.talk()
+        else:
+            self.ask_box.open()
+
+    def talk(self) -> None:
+        """Press once to ask; press again to finish early. Pressing while Vesper speaks cuts it off and listens."""
+        if self.listen_stop:
+            self.listen_stop.set()
+            return
+        if self.speaking:
+            self.speaker.stop()
+        if self.thinking:
+            return
+        stop = threading.Event()
+        self.listen_stop = stop
+        self.show_state()
+        self.cards.add(Card("answer", "listening…", key="turn")).add_line("…", "you")
+        threading.Thread(target=self._listen, args=(stop,), daemon=True).start()
+
+    def _listen(self, stop: threading.Event) -> None:
+        try:
+            text = self.hearing.listen(stop)
+        except HearError as e:
+            text = ""
+            self.failed.emit(str(e))
+        except Exception as e:  # a broken device or library must not take the orb down
+            text = ""
+            self.failed.emit(f"Listening failed: {e}")
+        finally:
+            self.listen_stop = None
+            self.state_changed.emit()
+        if text:
+            self.heard.emit(text)
+        else:
+            self.heard.emit("")
+
+    def on_partial(self, text: str) -> None:
+        card = self.cards.find("turn")
+        if card and card.lines:
+            card.lines[0].setText(f"You: {text}" if text and text != "…" else text)
+
+    def on_heard(self, text: str) -> None:
+        if not text:
+            card = self.cards.find("turn")
+            if card and card.kind == "answer" and not self.thinking:
+                self.cards.remove(card)
+            return
+        self.ask(text)
+
+    def ask(self, text: str) -> None:
+        if self.thinking:
+            return
+        self.turn += 1
+        turn = self.turn
+        card = Card("answer", "thinking…", key="turn")
+        card.add_line(f"You: {text}", "you")
+        self.cards.add(card)
+        self.thinking = True
+        self.show_state()
+
+        def work():
+            try:
+                reply = self.brain.turn(text)
+            except Exception as e:
+                reply = Reply(f"Something went wrong: {e}", ok=False)
+            self.thinking = False
+            self.replied.emit(reply, str(turn))
+            self.state_changed.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def on_reply(self, reply: Reply, turn: str) -> None:
+        card = self.cards.find("turn")
+        if reply.action == "stop":
+            self.speaker.stop()
+            if card:
+                self.cards.remove(card)
+            return
+        if not card:
+            card = self.cards.add(Card("answer", key="turn"))
+        card.where.setText("")
+        if not reply.ok:
+            card.tag.setStyleSheet(card.tag.styleSheet().replace("#c7d2fe", "#fb7185"))
+            card.accent = 0xFB7185
+            card.update()
+        card.add_line(reply.text)
+        buttons = []
+        for sid in reply.session_ids[:2]:
+            s = self.watcher.sessions.get(sid) or {}
+            name = s.get("projectName") or "session"
+            buttons.append((f"Open {name}" if len(name) <= 22 else f"Open {name[:20]}…", lambda _=False, sid=sid: self.brain.open_page(f"#/s/{sid}"), False))
+        if reply.session_ids and (self.watcher.sessions.get(reply.session_ids[0]) or {}).get("cwd") and reply.action != "focus":
+            first = reply.session_ids[0]
+            buttons.append(("Take me there", lambda: self.run_bg(lambda: self.brain.act("focus", first)), False))
+        card.set_buttons(buttons)
+        card.key = f"answer:{turn}"
+        card.expire_in(60)
+        self.cards.refresh()
+        if self.settings["speak"]:
+            self.say(reply.text)
+
+    def on_failed(self, message: str) -> None:
+        card = self.cards.find("turn") or self.cards.add(Card("error", key="turn"))
+        card.where.setText("")
+        card.add_line(message, "note")
+        card.key = f"error:{time.time()}"
+        card.expire_in(12)
+
+    def say(self, text: str) -> None:
+        if not text:
+            return
+        self.speaker.stop()
+
+        def work():
+            self.speaking = True
+            self.state_changed.emit()
+            try:
+                self.speaker.speak(text)
+            finally:
+                self.speaking = False
+                self.state_changed.emit()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def take_me_back(self) -> None:
+        def work():
+            try:
+                self.server.back()
+            except ServerError as e:
+                self.failed.emit(e.explanation)
+        threading.Thread(target=work, daemon=True).start()
+
+    def run_bg(self, fn, done=None) -> None:
+        def work():
+            try:
+                note = fn()
+                if isinstance(note, str):
+                    self.failed.emit(note)
+                elif done:
+                    done()
+            except ServerError as e:
+                self.failed.emit(e.explanation)
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- `./vesper.sh talk` and friends ----
+    def serve_commands(self) -> None:
+        path = socket_path()
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(str(path))
+        os.chmod(path, 0o600)
+        srv.listen(4)
+        srv.settimeout(1)
+        while not self.stop.is_set():
+            try:
+                conn, _ = srv.accept()
+            except TimeoutError:
+                continue
+            except OSError:
+                break
+            with conn:
+                conn.settimeout(2)
+                try:
+                    line = conn.recv(4096).decode("utf-8", "replace").strip()
+                except OSError:
+                    continue
+                if line:
+                    self.command_received.emit(line)
+        srv.close()
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+    def on_command(self, line: str) -> None:
+        cmd, _, arg = line.partition(" ")
+        if cmd == "talk":
+            self.talk_or_type()
+        elif cmd == "type":
+            self.ask_box.open()
+        elif cmd == "stop":
+            if self.listen_stop:
+                self.listen_stop.set()
+            self.speaker.stop()
+        elif cmd == "ask" and arg:
+            self.ask(arg)
+        elif cmd == "waiting":
+            self.show_waiting()
+        elif cmd == "show":
+            self.orb.show()
+            self.orb.raise_()
+        elif cmd == "quit":
+            self.quit()
+
+    def quit(self) -> None:
+        self.stop.set()
+        self.speaker.stop()
+        if self.listen_stop:
+            self.listen_stop.set()
+        self.app.quit()
+
+
+def run() -> int:
+    if send_command("show"):
+        print("Vesper is already running.")
+        return 0
+    app = QApplication([])
+    app.setApplicationName("Vesper")
+    app.setDesktopFileName("vesper")
+    app.setQuitOnLastWindowClosed(False)
+    vesper = Vesper(app)
+    code = app.exec()
+    vesper.stop.set()
+    return code
