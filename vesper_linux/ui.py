@@ -443,7 +443,7 @@ def build_menu(parent, vesper) -> QMenu:
         return a
 
     hear = vesper.hearing.engine()
-    add("Talk" + (f"  ({'Deepgram' if hear == 'deepgram' else 'Whisper, offline'})" if hear else "  (needs a speech engine)"),
+    add("Talk" + (f"  ({ {'deepgram': 'Deepgram', 'elevenlabs': 'ElevenLabs'}.get(hear, 'Whisper, offline')})" if hear else "  (needs a speech engine)"),
         vesper.talk, enabled=bool(hear))
     add("Type a question…", vesper.ask_box.open)
     add("What's waiting for me?", vesper.show_waiting)

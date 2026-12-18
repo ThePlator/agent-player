@@ -53,8 +53,9 @@ def check() -> int:
         print(f"{ok(bool(inputs))} microphone: {inputs[0] if inputs else 'none found'}")
     except OSError:
         print(f"{ok(False)} microphone: PortAudio missing (sudo apt install libportaudio2)")
-    hear = "Deepgram Nova-3" if "DEEPGRAM_API_KEY" in keys else "Whisper (offline)" if whisper_available() else None
-    print(f"{ok(bool(hear))} speech in: {hear or 'none. Add DEEPGRAM_API_KEY to .env, or: .venv/bin/pip install faster-whisper'}")
+    hear = ("Deepgram Nova-3" if "DEEPGRAM_API_KEY" in keys else "ElevenLabs Scribe" if "ELEVENLABS_API_KEY" in keys
+            else "Whisper (offline)" if whisper_available() else None)
+    print(f"{ok(bool(hear))} speech in: {hear or 'none. Add DEEPGRAM_API_KEY or ELEVENLABS_API_KEY to .env, or: .venv/bin/pip install faster-whisper'}")
     out = [n for n, have in (("ElevenLabs", "ELEVENLABS_API_KEY" in keys), ("Deepgram Aura", "DEEPGRAM_API_KEY" in keys),
                              ("espeak-ng", bool(shutil.which("espeak-ng") or shutil.which("spd-say")))) if have]
     print(f"{ok(bool(out))} speech out: {', '.join(out) or 'none. sudo apt install espeak-ng'}")

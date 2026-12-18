@@ -2,5 +2,5 @@ PyQt6==6.12.1
 sounddevice==0.5.6
 numpy==2.5.5
 websockets==17.4
-# Optional, for offline speech without a Deepgram key (downloads a ~500 MB model on first use):
+# Optional, for offline speech without a Deepgram or ElevenLabs key (downloads a ~500 MB model on first use):
 # faster-whisper
