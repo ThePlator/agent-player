@@ -711,6 +711,31 @@ def classic():
 # ---- Vesper: bring a project's editor window to the front ----------------------
 EDITOR_BUNDLE = os.environ.get("AGENT_PLAYER_EDITOR", "com.exafunction.windsurf")  # Devin
 BLOCKED_BUNDLES = {"net.whatsapp.WhatsApp", "ru.keepcoder.Telegram", "org.telegram.desktop"}  # never driven, ever
+# Linux: the editor command that opens a folder and raises its window. Unset: the first of these on PATH.
+EDITOR_CMD = os.environ.get("AGENT_PLAYER_EDITOR_CMD", "")
+LINUX_EDITORS = ("windsurf", "code", "cursor", "codium", "xdg-open")
+
+
+def _open_editor(cwd: str) -> None:
+    """Bring the project's editor window to the front: `open -b` on macOS, the editor's own CLI on Linux."""
+    import shlex
+    import shutil
+    import subprocess
+    import sys
+
+    if sys.platform == "darwin":
+        cmd = ["open", "-b", EDITOR_BUNDLE, cwd]
+    else:
+        base = shlex.split(EDITOR_CMD) if EDITOR_CMD else next(([e] for e in LINUX_EDITORS if shutil.which(e)), None)
+        if not base:
+            raise HTTPException(501, "No editor found. Install VS Code or Windsurf, or set AGENT_PLAYER_EDITOR_CMD.")
+        if any(b in base[0].lower() for b in ("whatsapp", "telegram")):
+            raise HTTPException(403, "that app is off-limits")
+        cmd = [*base, cwd]
+    try:
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as e:
+        raise HTTPException(500, f"could not start the editor: {e}") from e
 
 
 class Focus(BaseModel):
@@ -740,12 +765,11 @@ def focus(body: Focus):
         raise HTTPException(400, "unknown project")
     if EDITOR_BUNDLE in BLOCKED_BUNDLES:
         raise HTTPException(403, "that app is off-limits")
-    import subprocess
     front = _front_app()
     if front and front["bundle"] != EDITOR_BUNDLE:
         _came_from.clear()
         _came_from.update(front, t=time.time())
-    subprocess.Popen(["open", "-b", EDITOR_BUNDLE, body.cwd], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    _open_editor(body.cwd)
     return dict(ok=True, cameFrom=_came_from.get("name"))
 
 
