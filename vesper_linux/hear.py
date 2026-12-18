@@ -1,11 +1,15 @@
 """Speech in: the microphone, then Deepgram Nova-3 or ElevenLabs Scribe (with a key), or Whisper on this laptop (offline).
 
+Deepgram and ElevenLabs stream while you talk, show your words as you say them, and decide on their side
+when you have finished, so a natural pause mid-sentence doesn't cut you off.
+
 One call to listen() hears one question. It ends when you stop talking, when you press the
 talk key again, or after 30 seconds.
 """
 
 from __future__ import annotations
 
+import base64
 import io
 import json
 import queue
@@ -22,6 +26,8 @@ RATE = 16000
 BLOCK = RATE // 10  # 100 ms
 MAX_SECONDS = 30
 NO_SPEECH_SECONDS = 8
+FOLLOW_UP_SECONDS = 6  # a follow-up in a conversation: how long to wait for you to start
+END_OF_TURN = "1.5"  # seconds of silence that end what you're saying; shorter cuts off natural pauses in Hinglish
 
 
 class HearError(Exception):
@@ -91,10 +97,19 @@ class Hearing:
             return "whisper"
         return None
 
-    def listen(self, stop: threading.Event) -> str:
+    def listen(self, stop: threading.Event, follow_up: bool = False) -> str:
+        """`follow_up`: listening for the next thing in a conversation, so give up sooner if you stay quiet."""
         engine = self.engine()
+        wait = FOLLOW_UP_SECONDS if follow_up else NO_SPEECH_SECONDS
         if engine == "deepgram":
-            return self._deepgram(stop)
+            return self._deepgram(stop, wait)
+        if engine == "elevenlabs":
+            try:
+                return self._elevenlabs(stop, wait)
+            except HearError:
+                if stop.is_set():
+                    return ""
+                # The live connection failed: record until a pause and transcribe it in one go.
         if engine in ("elevenlabs", "whisper"):
             audio = self._record(stop)
             if not audio:
@@ -104,7 +119,7 @@ class Hearing:
         raise HearError("To talk, add DEEPGRAM_API_KEY or ELEVENLABS_API_KEY to .env, or install offline speech: .venv/bin/pip install faster-whisper. You can still type: right-click the orb.")
 
     # ---- Deepgram: streaming, ends on its own end-of-utterance signal ----
-    def _deepgram(self, stop: threading.Event) -> str:
+    def _deepgram(self, stop: threading.Event, wait: float = NO_SPEECH_SECONDS) -> str:
         from websockets.exceptions import WebSocketException
         from websockets.sync.client import connect
 
@@ -150,7 +165,7 @@ class Hearing:
                         stopped_at = stopped_at or now
                         if now - stopped_at > 1.5:  # waited for the last words after Finalize
                             break
-                    if now - started > MAX_SECONDS or (not finals and now - started > NO_SPEECH_SECONDS):
+                    if now - started > MAX_SECONDS or (not finals and now - started > wait):
                         break
                     try:
                         raw = ws.recv(timeout=0.2)
@@ -175,7 +190,89 @@ class Hearing:
                 sender.join(timeout=1)
         return " ".join(finals).strip()
 
-    # ---- ElevenLabs Scribe and Whisper: record until a pause, then transcribe ----
+    # ---- ElevenLabs: live words while you talk, then the whole recording once more for accuracy ----
+    def _elevenlabs(self, stop: threading.Event, wait: float) -> str:
+        from websockets.exceptions import WebSocketException
+        from websockets.sync.client import connect
+
+        opts = {"model_id": "scribe_v2_realtime", "audio_format": f"pcm_{RATE}", "commit_strategy": "vad",
+                "vad_silence_threshold_secs": END_OF_TURN}
+        try:
+            ws = connect("wss://api.elevenlabs.io/v1/speech-to-text/realtime?" + urlencode(opts),
+                         additional_headers={"xi-api-key": self.keys["ELEVENLABS_API_KEY"]}, open_timeout=6)
+        except (OSError, WebSocketException, TimeoutError) as e:
+            raise HearError(f"I couldn't reach ElevenLabs: {e}") from e
+        frames: list[bytes] = []
+        committed: list[str] = []
+        partial = ""
+        done = threading.Event()
+
+        def chunk(audio: bytes, commit: bool = False) -> str:
+            return json.dumps({"message_type": "input_audio_chunk", "audio_base_64": base64.b64encode(audio).decode(),
+                               "commit": commit, "sample_rate": RATE})
+
+        with ws, Microphone(self.on_level) as mic:
+            def send():
+                committed_by_key = False
+                while not done.is_set():
+                    try:
+                        audio = mic.q.get(timeout=0.1)
+                    except queue.Empty:
+                        audio = b""
+                    try:
+                        if audio:
+                            frames.append(audio)
+                            ws.send(chunk(audio))
+                        if stop.is_set() and not committed_by_key:  # talk key pressed again: finish now
+                            committed_by_key = True
+                            ws.send(chunk(b"\0\0" * (RATE // 10), commit=True))
+                    except (OSError, WebSocketException):
+                        return
+
+            sender = threading.Thread(target=send, daemon=True)
+            sender.start()
+            started = time.monotonic()
+            stopped_at = None
+            try:
+                while True:
+                    now = time.monotonic()
+                    if stop.is_set():
+                        stopped_at = stopped_at or now
+                        if now - stopped_at > 2.0 or not (partial or committed):
+                            break
+                    if now - started > MAX_SECONDS or (not partial and not committed and now - started > wait):
+                        break
+                    try:
+                        msg = json.loads(ws.recv(timeout=0.2))
+                    except TimeoutError:
+                        continue
+                    kind = msg.get("message_type")
+                    text = (msg.get("text") or "").strip()
+                    if kind == "partial_transcript" and text:
+                        partial = text
+                        self.on_partial(" ".join(committed + [partial]))
+                    elif kind == "committed_transcript":
+                        if text:
+                            committed.append(text)
+                            self.on_partial(" ".join(committed))
+                        if committed:
+                            break  # you paused long enough: that's the end of what you said
+                    elif kind in ("auth_error", "quota_exceeded", "rate_limited", "resource_exhausted"):
+                        raise HearError(f"ElevenLabs: {msg.get('error') or kind}")
+            except (OSError, WebSocketException, ValueError):
+                pass
+            finally:
+                done.set()
+                sender.join(timeout=1)
+        heard = " ".join(committed or ([partial] if partial else [])).strip()
+        if not heard:
+            return ""
+        try:  # the whole recording once more: the batch model gets numbers and names right more often
+            return self._scribe(b"".join(frames), timeout=2.5) or heard
+        except HearError:
+            return heard
+
+    # ---- ElevenLabs Scribe (fallback) and Whisper: record until a pause, then transcribe ----
     def _record(self, stop: threading.Event) -> bytes:
         """16 kHz int16 audio up to the first pause after speech; empty if nobody spoke."""
         import numpy as np
@@ -196,20 +293,21 @@ class Hearing:
                 frames.append(chunk)
                 pcm = np.frombuffer(chunk, dtype=np.int16).astype(np.float32)
                 rms = float(np.sqrt(np.mean(pcm * pcm))) if pcm.size else 0.0
-                if len(frames) <= 3:  # the first 300 ms set the room's noise floor
-                    floor = max(floor or 0.0, rms)
+                # The room's noise floor is its quietest moment: speaking right after the click mustn't raise it.
+                floor = rms if floor is None else min(floor, rms)
+                if len(frames) <= 3:
                     continue
                 if rms > max(400.0, (floor or 0.0) * 3):
                     speaking, quiet = True, 0.0
                 elif speaking:
                     quiet += len(pcm) / RATE
-                    if quiet >= 0.9:
+                    if quiet >= float(END_OF_TURN):
                         break
                 elif time.monotonic() - started > NO_SPEECH_SECONDS:
                     return b""
         return b"".join(frames)
 
-    def _scribe(self, pcm: bytes) -> str:
+    def _scribe(self, pcm: bytes, timeout: float = 20) -> str:
         """ElevenLabs Scribe; it detects the language itself, which suits Hinglish."""
         buf = io.BytesIO()
         with wave.open(buf, "wb") as w:
@@ -227,7 +325,7 @@ class Hearing:
             req = urllib.request.Request("https://api.elevenlabs.io/v1/speech-to-text", data=body, headers={
                 "xi-api-key": self.keys["ELEVENLABS_API_KEY"], "Content-Type": f"multipart/form-data; boundary={boundary}"})
             try:
-                with urllib.request.urlopen(req, timeout=20) as r:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
                     return (json.loads(r.read()).get("text") or "").strip()
             except urllib.error.HTTPError as e:
                 last = e

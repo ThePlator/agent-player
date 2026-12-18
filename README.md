@@ -42,12 +42,13 @@ sudo apt install libportaudio2 libxcb-cursor0 espeak-ng xdotool libnotify-bin
 ./vesper.sh install --autostart  # app menu entry, and start at login
 ```
 
+- **Conversation:** after each reply Vesper listens for your next sentence, so a long conversation needs one click. Stay quiet for 6 s, or say "bas" or "thank you", and it stops listening. Turn it off with right-click → *Keep listening after replies*.
 - **Talk:** click the orb or press the shortcut, then ask ("kya pending hai", "take me there", "wapas le chalo"). It stops listening when you pause; press again to finish early or to cut off a reply.
 - **Type:** if no speech engine is set up, clicking the orb opens a text box. Right-click → *Type a question…* always works.
 - **Cards** appear above the orb when an agent needs you, finishes or gets stuck. Request cards have one-click options, sent after a 4-second countdown you can cancel. There's also **Open** (the dashboard) and **Take me there** (your editor).
 - **Speech in:**
   - `DEEPGRAM_API_KEY` in `.env` uses Deepgram Nova-3, tuned for Hinglish.
-  - Otherwise `ELEVENLABS_API_KEY` uses ElevenLabs Scribe (records until you pause, then transcribes; no download).
+  - Otherwise `ELEVENLABS_API_KEY` uses ElevenLabs Scribe: your words show live while you talk, a pause of 1.5 s ends the sentence, and the recording is transcribed once more for accuracy. No download.
   - Without either key: `.venv/bin/pip install faster-whisper` runs Whisper offline on the laptop. It downloads a model on first use.
 - **Speech out:** ElevenLabs with `ELEVENLABS_API_KEY` (choose the voice from the menu), else Deepgram Aura, else `espeak-ng`.
 - **Wayland:** Vesper runs through XWayland so the orb can stay on top and be placed. Apps can't grab global keys on Wayland, so the shortcut is a system shortcut that runs `./vesper.sh talk`.

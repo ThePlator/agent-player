@@ -450,6 +450,7 @@ def build_menu(parent, vesper) -> QMenu:
     add("What's waiting for me?", vesper.show_waiting)
     m.addSeparator()
     add("Speak answers", lambda on: vesper.settings.set("speak", on), checked=vesper.settings["speak"])
+    add("Keep listening after replies", lambda on: vesper.settings.set("conversation", on), checked=vesper.settings["conversation"])
     add("Announce agents", lambda on: vesper.settings.set("announce", on), checked=vesper.settings["announce"])
     if vesper.keys.get("ELEVENLABS_API_KEY"):
         from .config import VOICES

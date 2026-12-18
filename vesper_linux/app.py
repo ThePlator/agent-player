@@ -57,6 +57,7 @@ class Vesper(QObject):
         self.thinking = False
         self.speaking = False
         self.turn = 0
+        self.conversation = 0  # bumped to end a conversation: a pending follow-up then doesn't start
         self.approval: dict | None = None  # the one action waiting for the user's yes
 
         load_fonts()
@@ -281,8 +282,9 @@ class Vesper(QObject):
         else:
             self.ask_box.open()
 
-    def talk(self) -> None:
-        """Press once to ask; press again to finish early. Pressing while Vesper speaks cuts it off and listens."""
+    def talk(self, follow_up: bool = False) -> None:
+        """Press once to ask; press again to finish early. Pressing while Vesper speaks cuts it off and listens.
+        `follow_up`: Vesper listening on its own for the next sentence of a conversation."""
         if self.listen_stop:
             self.listen_stop.set()
             return
@@ -297,11 +299,11 @@ class Vesper(QObject):
             self.approval["hint"].setText("Listening…")
         else:
             self.cards.add(Card("answer", "listening…", key="turn")).add_line("…", "you")
-        threading.Thread(target=self._listen, args=(stop,), daemon=True).start()
+        threading.Thread(target=self._listen, args=(stop, follow_up), daemon=True).start()
 
-    def _listen(self, stop: threading.Event) -> None:
+    def _listen(self, stop: threading.Event, follow_up: bool = False) -> None:
         try:
-            text = self.hearing.listen(stop)
+            text = self.hearing.listen(stop, follow_up)
         except HearError as e:
             text = ""
             self.failed.emit(str(e))
@@ -414,6 +416,7 @@ class Vesper(QObject):
     def on_reply(self, reply: Reply, turn: str) -> None:
         card = self.cards.find("turn")
         if reply.action == "stop":
+            self.conversation += 1  # "bas", "ruko", "thank you": the conversation is over
             self.speaker.stop()
             if card:
                 self.cards.remove(card)
@@ -438,8 +441,19 @@ class Vesper(QObject):
         card.key = f"answer:{turn}"
         card.expire_in(8 if reply.action == "done" else 60)
         self.cards.refresh()
+        follow = self.conversation if self.settings["conversation"] and self.hearing.engine() else None
         if self.settings["speak"] and reply.action != "done":
-            self.say(reply.text)
+            self.say(reply.text, follow_up=follow)
+        elif follow is not None:
+            QTimer.singleShot(400, lambda: self.follow_up(follow))
+
+    def follow_up(self, conversation: int) -> None:
+        """Listen for the next sentence of a conversation, unless something else has started or it was ended."""
+        if conversation != self.conversation or self.listen_stop or self.speaking or self.approval:
+            return
+        if self.thinking and not self.computer.working:
+            return
+        self.talk(follow_up=True)
 
     def on_failed(self, message: str) -> None:
         card = self.cards.find("turn") or self.cards.add(Card("error", key="turn"))
@@ -448,7 +462,8 @@ class Vesper(QObject):
         card.key = f"error:{time.time()}"
         card.expire_in(12)
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, follow_up: int | None = None) -> None:
+        """Speak; with `follow_up` (a conversation number), listen for the reply once the speech ends."""
         if not text:
             return
         self.speaker.stop()
@@ -461,6 +476,8 @@ class Vesper(QObject):
             finally:
                 self.speaking = False
                 self.state_changed.emit()
+            if follow_up is not None:
+                self.command_received.emit(f"follow-up {follow_up}")
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -532,8 +549,12 @@ class Vesper(QObject):
                 self.listen_stop.set()
             self.speaker.stop()
             self.computer.stop()
+            self.conversation += 1
         elif cmd == "ask" and arg:
             self.ask(arg)
+        elif cmd == "follow-up":
+            if arg.isdigit():
+                self.follow_up(int(arg))
         elif cmd == "approval-listen":
             if self.approval and not self.listen_stop:
                 self.talk()
