@@ -23,6 +23,7 @@ BG, RAISED, TEXT, BODY, MUTED, DIM = 0x05070B, 0x0F141C, 0xF4F1EA, 0xD5DBE3, 0x9
 TEAL, TEAL_SOFT, TEAL_DEEP, AMBER, AMBER_SOFT, ROSE, IRIS = 0x2DD4BF, 0x5EEAD4, 0x0F766E, 0xF59E0B, 0xFBBF24, 0xFB7185, 0xC7D2FE
 KIND = {  # tag text and accent per card kind
     "needs": ("NEEDS YOU", AMBER),
+    "approve": ("APPROVE?", AMBER),
     "done": ("DONE · REVIEW IT", TEAL),
     "stuck": ("STUCK", ROSE),
     "answer": ("VESPER", IRIS),

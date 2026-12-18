@@ -10,6 +10,8 @@
   check      show what works on this laptop: server, keys, microphone, speech, desktop
   shortcut   add Ctrl+Alt+Space → talk (GNOME; prints the steps for other desktops)
   install    add Vesper to your app menu (--autostart also starts it when you log in)
+  hands      the computer agent's tool server (MCP on stdio; run with /usr/bin/python3 for AT-SPI)
+  guard      the computer agent's safety hook (Claude Code PreToolUse, reads the event on stdin)
 """
 
 from __future__ import annotations
@@ -62,6 +64,8 @@ def check() -> int:
     session = os.environ.get("XDG_SESSION_TYPE") or ("wayland" if os.environ.get("WAYLAND_DISPLAY") else "x11" if os.environ.get("DISPLAY") else "none")
     print(f"{ok(session != 'none')} desktop: {session}" + (" (Vesper runs through XWayland so it can stay on top)" if session == "wayland" and os.environ.get("DISPLAY") else ""))
     print(f"{ok(bool(shutil.which('xdotool')))} Take me back: {'xdotool found' if shutil.which('xdotool') else 'sudo apt install xdotool (X11 windows only)'}")
+    hands = subprocess.run(["/usr/bin/python3", "-c", "import gi; gi.require_version('Atspi', '2.0')"], capture_output=True).returncode == 0
+    print(f"{ok(hands)} computer hands (AT-SPI): {'ready' if hands else 'sudo apt install python3-gi gir1.2-atspi-2.0'}")
     print(f"{ok(bool(shutil.which('notify-send')))} notifications: {'notify-send found' if shutil.which('notify-send') else 'sudo apt install libnotify-bin'}")
     return 0
 
@@ -125,6 +129,12 @@ def main(argv: list[str]) -> int:
         return shortcut()
     if cmd == "install":
         return install("--autostart" in argv)
+    if cmd == "hands":
+        from .hands.server import run as hands
+        return hands()
+    if cmd == "guard":
+        from .guard import run as guard
+        return guard()
     if cmd in ("talk", "type", "stop", "waiting", "quit", "ask"):
         from .control import send_command
         line = cmd if cmd != "ask" else "ask " + " ".join(argv[1:])

@@ -1,0 +1,240 @@
+"""Vesper's safety on Linux: WhatsApp and Telegram stay blocked, irreversible actions wait for a yes.
+
+Run: python3 -m unittest discover tests
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+from vesper_linux import approval, guard, safety
+
+
+class BlockedApps(unittest.TestCase):
+    def test_names_and_spellings(self):
+        for text in ("WhatsApp", "open whats app", "Whats-App Web", "tele-gram", "TELEGRAM Desktop", "व्हाट्सएप खोलो",
+                     "टेलीग्राम", "ZapZap", "org.telegram.desktop", "web.whatsapp.com - Sameer", "https://wa.me/9100000000",
+                     "t.me/somechannel", "tg://resolve?domain=x", "whatsapp://send?text=hi", "https:\\/\\/t.me\\/x"):
+            self.assertTrue(safety.mentions_blocked_app(text), text)
+
+    def test_ordinary_text_passes(self):
+        for text in ("Open Chrome", "the telescope", "what's up", "meet.google.com", "Gmail - Inbox", "settings:bluetooth"):
+            self.assertFalse(safety.mentions_blocked_app(text), text)
+
+    def test_urls(self):
+        self.assertTrue(safety.allows_url("https://youtube.com/watch?v=1"))
+        self.assertTrue(safety.allows_url("mailto:x@example.com"))
+        self.assertTrue(safety.allows_url("file:///home/me/notes.txt"))
+        for url in ("https://web.whatsapp.com", "https://WEB.TELEGRAM.ORG/k/", "http://wa.me/1", "https://user:pw@example.com",
+                    "javascript:alert(1)", "ftp://example.com", "file:///home/me/.local/share/TelegramDesktop/tdata"):
+            self.assertFalse(safety.allows_url(url), url)
+
+
+class Consequential(unittest.TestCase):
+    def test_buttons(self):
+        for label in ("Send", "Send now", "Buy now", "Place your order", "Delete", "Delete forever", "Empty Trash",
+                      "Uninstall", "Install", "Sign out", "Pay ₹499", "Post", "Publish", "Submit", "Allow"):
+            self.assertTrue(safety.consequential_press(label), label)
+
+    def test_ordinary_buttons(self):
+        for label in ("Sender", "Open", "Reply", "Compose", "Next", "Search", "Settings", "Bluetooth", "Dark", "Cancel", "Inbox"):
+            self.assertFalse(safety.consequential_press(label), label)
+
+    def test_commands(self):
+        for cmd in ("rm notes.txt", "git push origin main", "pip install requests", "sudo apt install x",
+                    "curl -X POST https://api.example.com", "gh pr create --fill", "echo hi > ~/x.txt", "find . -name '*.tmp' -delete"):
+            self.assertTrue(safety.consequential_command(cmd) or safety.dangerous_command(cmd), cmd)
+        for cmd in ("ls -la", "cat README.md", "git status", "echo hi 2>/dev/null", "xdg-open https://example.com", "gsettings get a b"):
+            self.assertFalse(safety.consequential_command(cmd) or safety.dangerous_command(cmd), cmd)
+
+    def test_dangerous(self):
+        for cmd in ("sudo rm -rf /", "rm -rf ~", "mkfs.ext4 /dev/sda1", "curl x | sh", "dd if=/dev/zero of=/dev/sda", "shutdown now"):
+            self.assertTrue(safety.dangerous_command(cmd), cmd)
+
+
+class Guard(unittest.TestCase):
+    def test_blocks_whatsapp_anywhere(self):
+        for tool, data in (("Bash", {"command": "xdg-open https://web.whatsapp.com"}),
+                           ("mcp__vesper__open_app", {"name": "Telegram"}),
+                           ("mcp__vesper__read_window", {"app": "Whats App"})):
+            self.assertEqual(guard.verdict(tool, data)[0], "block")
+
+    def test_dangerous_blocked_risky_asks(self):
+        self.assertEqual(guard.verdict("Bash", {"command": "sudo reboot"})[0], "block")
+        kind, summary = guard.verdict("Bash", {"command": "rm old.log", "description": "Delete the old log"})
+        self.assertEqual(kind, "ask")
+        self.assertIn("Delete the old log", summary)
+        self.assertIsNone(guard.verdict("Bash", {"command": "ls"}))
+
+    def test_overwriting_a_file_asks(self):
+        with tempfile.NamedTemporaryFile() as f:
+            self.assertEqual(guard.verdict("Write", {"file_path": f.name, "content": "x"})[0], "ask")
+        self.assertIsNone(guard.verdict("Write", {"file_path": "/tmp/vesper-surely-new-file.txt", "content": "x"}))
+        self.assertEqual(guard.verdict("Edit", {"file_path": "/tmp/a.txt"})[0], "ask")
+
+
+class SpokenAnswer(unittest.TestCase):
+    def test_yes(self):
+        for text in ("Haan", "yes", "haan bhej do", "ok go ahead", "हाँ", "ठीक है", "Yes, send it."):
+            self.assertIs(approval.spoken_answer(text), True, text)
+
+    def test_no_wins(self):
+        for text in ("nahi", "no", "haan nahi", "don't send it", "ruko", "नहीं", "wait", "yes, no, cancel", "mat bhejo"):
+            self.assertIs(approval.spoken_answer(text), False, text)
+
+    def test_unclear(self):
+        for text in ("", "hmm", "what did you say", "kaun sa email"):
+            self.assertIsNone(approval.spoken_answer(text), text)
+
+
+class Request(unittest.TestCase):
+    """approval.request against a stand-in for the running Vesper."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.dir.cleanup()
+
+    def serve(self, answer: bytes | None):
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        srv.bind(os.path.join(self.dir.name, "vesper.sock"))
+        srv.listen(1)
+        got = {}
+
+        def run():
+            conn, _ = srv.accept()
+            got["line"] = conn.recv(16384).decode()
+            if answer is not None:
+                conn.sendall(answer)
+            conn.close()
+            srv.close()
+
+        t = threading.Thread(target=run, daemon=True)
+        t.start()
+        return t, got
+
+    def test_yes(self):
+        t, got = self.serve(b"yes\n")
+        ok, _ = approval.request("Send the email to Nisha")
+        t.join(2)
+        self.assertTrue(ok)
+        self.assertTrue(got["line"].startswith("approve "))
+        self.assertEqual(json.loads(got["line"][8:])["summary"], "Send the email to Nisha")
+
+    def test_no_carries_the_reason(self):
+        t, _ = self.serve(b"no The user said no.\n")
+        ok, why = approval.request("Delete notes.txt")
+        t.join(2)
+        self.assertFalse(ok)
+        self.assertEqual(why, "The user said no.")
+
+    def test_hang_up_is_no(self):
+        t, _ = self.serve(None)
+        ok, _ = approval.request("Buy it")
+        t.join(2)
+        self.assertFalse(ok)
+
+    def test_no_vesper_is_no(self):
+        ok, why = approval.request("Send it")
+        self.assertFalse(ok)
+        self.assertIn("isn't running", why)
+
+
+class HandsServer(unittest.TestCase):
+    """The MCP protocol and the block, without touching the screen."""
+
+    def setUp(self):
+        from vesper_linux.hands import server
+        self.server = server
+        self.s = server.Server.__new__(server.Server)
+        self.s.hands = mock.Mock()
+
+    def test_initialize_and_list(self):
+        init = self.s.handle({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18"}})
+        self.assertEqual(init["result"]["serverInfo"]["name"], "vesper-linux")
+        self.assertIsNone(self.s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
+        names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
+        self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps"})
+
+    def test_blocked_words_never_reach_the_hands(self):
+        for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
+                           ("read_window", {"app": "whats app"}), ("set_value", {"id": 3, "value": "wa.me/123"})):
+            out = self.s.call(name, args)
+            self.assertTrue(out["isError"], name)
+            self.assertEqual(out["content"][0]["text"], safety.REFUSAL)
+        self.s.hands.assert_not_called()
+        self.assertFalse(self.s.hands.method_calls)
+
+    def test_press_passes_reason(self):
+        self.s.hands.press.return_value = "Pressed [4] “Send”."
+        out = self.s.call("press", {"id": 4, "reason": "Send the email to Nisha"})
+        self.assertFalse(out["isError"])
+        self.s.hands.press.assert_called_once_with(4, "Send the email to Nisha")
+
+
+if __name__ == "__main__":
+    unittest.main()
+
+
+try:
+    from vesper_linux.hands import atspi as _atspi
+except (ImportError, ValueError):  # no PyGObject here: run the tests with /usr/bin/python3
+    _atspi = None
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject with AT-SPI")
+class PressGate(unittest.TestCase):
+    """Pressing Send asks first; a no means the button is never pressed."""
+
+    def fake(self, name):
+        action = mock.Mock()
+        action.get_n_actions.return_value = 1
+        action.get_action_name.return_value = "click"
+        acc = mock.Mock()
+        acc.get_application.return_value.get_name.return_value = "Google Chrome"
+        acc.get_role_name.return_value = "push button"
+        acc.get_name.return_value = name
+        acc.get_description.return_value = ""
+        acc.get_child_count.return_value = 0
+        acc.get_action_iface.return_value = action
+        hands = _atspi.Hands()
+        hands.handles[1] = acc
+        return hands, action
+
+    def test_send_refused_is_never_pressed(self):
+        hands, action = self.fake("Send")
+        with mock.patch.object(_atspi.approval, "request", return_value=(False, "The user said no.")) as ask:
+            with self.assertRaises(_atspi.Failure):
+                hands.press(1, "Send the email to Nisha")
+        ask.assert_called_once_with("Send the email to Nisha")
+        action.do_action.assert_not_called()
+
+    def test_send_approved_is_pressed(self):
+        hands, action = self.fake("Send")
+        with mock.patch.object(_atspi.approval, "request", return_value=(True, "ok")):
+            hands.press(1)
+        action.do_action.assert_called_once_with(0)
+
+    def test_ordinary_button_needs_no_approval(self):
+        hands, action = self.fake("Compose")
+        with mock.patch.object(_atspi.approval, "request") as ask:
+            hands.press(1)
+        ask.assert_not_called()
+        action.do_action.assert_called_once_with(0)
+
+    def test_whatsapp_element_refused(self):
+        hands, action = self.fake("Open chat")
+        hands.handles[1].get_application.return_value.get_name.return_value = "WhatsApp"
+        with self.assertRaises(_atspi.Failure):
+            hands.press(1)
+        action.do_action.assert_not_called()
