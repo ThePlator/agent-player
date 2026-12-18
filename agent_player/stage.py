@@ -456,7 +456,11 @@ def _codex_bin() -> str | None:
     found = shutil.which("codex")
     if found:
         return found
-    hits = sorted(Path.home().glob(".devin/extensions/openai.chatgpt-*-darwin-arm64/bin/macos-aarch64/codex"),
+    # The Codex binary bundled with the ChatGPT extension, for any editor and OS
+    # (e.g. …-darwin-arm64/bin/macos-aarch64/codex, …-linux-x64/bin/linux-x86_64/codex).
+    hits = sorted((p for d in (".devin", ".windsurf", ".vscode", ".cursor", ".vscode-server")
+                   for p in Path.home().glob(f"{d}/extensions/openai.chatgpt-*/bin/*/codex")
+                   if p.is_file() and os.access(p, os.X_OK)),
                   key=lambda p: p.stat().st_mtime)
     return str(hits[-1]) if hits else None
 
