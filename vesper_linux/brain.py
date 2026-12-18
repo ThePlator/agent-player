@@ -9,7 +9,9 @@ from dataclasses import dataclass, field
 from .server import AgentPlayer, ServerError
 
 REFUSAL = "WhatsApp aur Telegram main nahi kholta, wo aapko khud karna hoga."
-STOP_WORDS = {"ruko", "ruk", "ruk jao", "stop", "bas", "chup", "chup karo", "shh", "quiet", "enough"}
+STOP_WORDS = {"ruko", "ruk", "ruk jao", "stop", "bas", "chup", "chup karo", "shh", "quiet", "enough", "bas itna hi", "bas itna",
+              "thanks", "thank you", "thank you vesper", "thanks vesper", "shukriya", "dhanyavaad", "thats all", "that is all",
+              "बस", "रुको", "शुक्रिया", "धन्यवाद", "बस इतना ही"}
 _CONTROLS = {"open", "launch", "read", "send", "message", "reply", "check", "browse", "view", "navigate", "post",
              "access", "control", "forward", "download", "use", "show", "khol", "kholo", "bhej", "bhejo", "padh",
              "padho", "chala", "dikhao", "dikha", "देखो", "दिखाओ", "दिखा", "जवाब", "खोल", "खोलो", "भेज", "भेजो", "पढ़", "पढ़ो"}

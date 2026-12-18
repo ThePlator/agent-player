@@ -27,6 +27,7 @@ VOICES = {  # ElevenLabs voice ids, as in the Mac app
 
 DEFAULTS = {
     "speak": True,  # read answers aloud
+    "conversation": True,  # after a reply, listen for your next sentence without a click
     "voice": "Ananya",
     "announce": True,  # speak one line when an agent needs you, finishes or gets stuck
     "stt_language": "hi",  # Deepgram: "hi" handles Hinglish best; "en" or "multi" also work
