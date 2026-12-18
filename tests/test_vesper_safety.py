@@ -238,3 +238,22 @@ class PressGate(unittest.TestCase):
         with self.assertRaises(_atspi.Failure):
             hands.press(1)
         action.do_action.assert_not_called()
+
+
+class ComputerRouting(unittest.TestCase):
+    def test_only_vesper_for_linux_gets_the_computer_action(self):
+        from agent_player import vesper
+        self.assertNotIn("computer", vesper._schema(False)["properties"]["action"]["enum"])
+        self.assertIn("computer", vesper._schema(True)["properties"]["action"]["enum"])
+        self.assertNotIn("computer", vesper.SCHEMA["properties"]["action"]["enum"])  # not changed in place
+
+    def test_agent_runs_hands_and_guard_with_the_system_python(self):
+        from vesper_linux.agent import ComputerAgent, label
+        cmd = ComputerAgent(model="sonnet", effort="low")._command()
+        mcp = json.loads(cmd[cmd.index("--mcp-config") + 1])["mcpServers"]["vesper"]
+        self.assertEqual(mcp["args"][-1], "hands")
+        hooks = json.loads(cmd[cmd.index("--settings") + 1])["hooks"]["PreToolUse"][0]["hooks"][0]
+        self.assertIn("vesper_linux guard", hooks["command"])
+        self.assertGreater(hooks["timeout"], approval.WAIT_SECONDS)
+        self.assertIn("mcp__vesper", cmd[cmd.index("--allowedTools") + 1])
+        self.assertEqual(label("mcp__vesper__open_app", {"name": "Settings"}), "Opening Settings")

@@ -687,13 +687,14 @@ def tasks():
 class VesperAsk(BaseModel):
     q: str = Field(min_length=1, max_length=2000)
     history: list[dict] = Field(default_factory=list, max_length=12)
+    computer: bool = False  # the asker can hand computer tasks to its own agent
 
 
 @app.post("/api/vesper/ask")
 async def vesper_ask(body: VesperAsk):
     from . import vesper
     try:
-        return await vesper.ask(body.q, body.history, store.list())
+        return await vesper.ask(body.q, body.history, store.list(), body.computer)
     except (RuntimeError, OSError, ValueError) as e:
         raise HTTPException(502, str(e))
 

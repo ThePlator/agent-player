@@ -42,6 +42,10 @@ Actions:
 - "take me back" / "back to where I was" / "wapas le chalo": action=back. Reply with one short line.
 Never offer to read or control WhatsApp or Telegram; those are off-limits."""
 
+COMPUTER = """
+- Anything to do on this computer or the web outside the agent sessions — open or use an app, a window, a setting, a file or a website, take a screenshot, type or draw something, look something up, or advice that needs a look at the screen ("chrome khol", "volume kam kar", "screenshot le", "settings me dark mode on kar", "excalidraw me diagram bana"): action=computer, session_ids empty, answer one short line like "On it." Vesper's computer agent does it.
+  Questions about or to the sessions in SESSIONS are never computer."""
+
 
 def _line(sm: dict, now: float) -> str:
     b = sm.get("brief") or {}
@@ -68,7 +72,17 @@ def _line(sm: dict, now: float) -> str:
     return "\n".join(parts)
 
 
-async def ask(question: str, history: list[dict], summaries: list[dict]) -> dict:
+def _schema(computer: bool) -> dict:
+    if not computer:
+        return SCHEMA
+    schema = json.loads(json.dumps(SCHEMA))
+    schema["properties"]["action"]["enum"].append("computer")
+    schema["properties"]["action"]["description"] += "; computer = hand it to Vesper's computer agent (an app, window, setting, file or website on this computer)"
+    return schema
+
+
+async def ask(question: str, history: list[dict], summaries: list[dict], computer: bool = False) -> dict:
+    """`computer`: the asker (Vesper for Linux) has a computer agent, so `action` may be "computer"."""
     claude = shutil.which("claude")
     if not claude:
         raise RuntimeError("claude CLI not found")
@@ -77,11 +91,11 @@ async def ask(question: str, history: list[dict], summaries: list[dict]) -> dict
     live.sort(key=lambda s: -(s.get("updatedAt") or 0))
     sessions = "\n".join(_line(s, now) for s in live[:30]) or "(no active sessions)"
     convo = "\n".join(f"{m.get('role', 'user').upper()}: {str(m.get('text', ''))[:600]}" for m in history[-6:])
-    text = f"{PROMPT}\n\nSESSIONS (newest first):\n{sessions}\n\n" + (f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else "") + f"USER NOW: {question}"
+    text = f"{PROMPT}{COMPUTER if computer else ''}\n\nSESSIONS (newest first):\n{sessions}\n\n" + (f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else "") + f"USER NOW: {question}"
     env = {**os.environ, "AGENT_PLAYER_CHILD": "1"}
     proc = await asyncio.create_subprocess_exec(
         claude, "-p", "Answer the user's message on stdin.", "--model", MODEL, "--output-format", "json",
-        "--tools", "", "--no-session-persistence", "--json-schema", json.dumps(SCHEMA),
+        "--tools", "", "--no-session-persistence", "--json-schema", json.dumps(_schema(computer)),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=str(Path.home()))
     try:
         out, _ = await asyncio.wait_for(proc.communicate(text.encode()), timeout=90)
