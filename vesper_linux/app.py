@@ -49,6 +49,7 @@ class Vesper(QObject):
         self.keys = config.keys()
         self.server = AgentPlayer()
         self.watcher = Watcher()
+        self.recent_projects: list[dict] = []  # for the Watching menu; the tray menu needs it at startup
         self.brain = Brain(self.server, self.watcher.sessions)
         self.hearing = Hearing(self.keys, self.settings, on_level=self.level_changed.emit, on_partial=self.heard_partial.emit)
         self.speaker = Speaker(self.keys, self.settings)
@@ -87,7 +88,6 @@ class Vesper(QObject):
         self.approval_requested.connect(self.on_approval)
         self.stepped.connect(self.on_step)
         self.watching_arrived.connect(self.on_watching)
-        self.recent_projects: list[dict] = []
 
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()

@@ -486,7 +486,20 @@ def tray_icon(vesper) -> QSystemTrayIcon | None:
         return None  # GNOME shows tray icons only with the AppIndicator extension; the orb's menu has everything
     tray = QSystemTrayIcon(QIcon(str(ROOT / "web" / "brand" / "icon-192.png")))
     tray.setToolTip("Vesper")
-    tray.setContextMenu(build_menu(None, vesper))
+    menu = QMenu()
+
+    def refresh():  # rebuilt on every open, like the orb's menu, so Watching and the checkboxes are current
+        fresh = build_menu(None, vesper)
+        menu.clear()
+        menu.setStyleSheet(fresh.styleSheet())
+        for action in fresh.actions():
+            menu.addAction(action)
+        menu.fresh = fresh  # keeps the actions alive
+
+    menu.aboutToShow.connect(refresh)
+    refresh()
+    tray.setContextMenu(menu)
+    tray.menu = menu
     tray.activated.connect(lambda reason: vesper.talk() if reason == QSystemTrayIcon.ActivationReason.Trigger else None)
     tray.show()
     return tray
