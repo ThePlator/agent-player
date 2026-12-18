@@ -42,6 +42,7 @@ sudo apt install libportaudio2 libxcb-cursor0 espeak-ng xdotool libnotify-bin
 ./vesper.sh install --autostart  # app menu entry, and start at login
 ```
 
+- **Watching:** Vesper reports only on projects you ask it to watch; your other Claude Code sessions stay quiet. Say "watch agent-player" (or "agent-player pe nazar rakh"), "stop watching JobRadar", or "kya watch kar rahe ho?", or use right-click → *Watching*. It starts empty: no cards, no badge, no announcements until you add a project. A watched project covers every session in that folder, including new ones. You can still ask about any other project by name. The list is kept in `data/vesper-watch.json`; the Agent Player dashboard still shows everything.
 - **Conversation:** after each reply Vesper listens for your next sentence, so a long conversation needs one click. Stay quiet for 6 s, or say "bas" or "thank you", and it stops listening. Turn it off with right-click → *Keep listening after replies*.
 - **Talk:** click the orb or press the shortcut, then ask ("kya pending hai", "take me there", "wapas le chalo"). It stops listening when you pause; press again to finish early or to cut off a reply.
 - **Type:** if no speech engine is set up, clicking the orb opens a text box. Right-click → *Type a question…* always works.

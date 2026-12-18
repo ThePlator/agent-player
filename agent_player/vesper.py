@@ -72,30 +72,78 @@ def _line(sm: dict, now: float) -> str:
     return "\n".join(parts)
 
 
-def _schema(computer: bool) -> dict:
-    if not computer:
+WATCH = """
+The user chose which projects you watch. Bring up, count or summarize ONLY sessions under "SESSIONS YOU WATCH". Never mention, count or hint at the other sessions on your own: they are the user's own work, not yours to report. Answer about one of them only when the user names it or its project, and then only about that one.
+If you watch nothing and they ask a general status question ("kya pending hai", "what's going on"), say: "You're not watching any projects yet. Say 'watch' and a project name."
+- "watch X" / "X pe nazar rakh" / "X ko follow kar" / "keep an eye on X": action=watch, project=X's name as said (or the project of the session they mean). Answer one short line.
+- "stop watching X" / "X mat dekh" / "X ko chhod de" / "unwatch X": action=unwatch, project=X. Answer one short line.
+- "what are you watching" / "kya watch kar rahe ho": list WATCHED PROJECTS in one line, action=none."""
+
+
+def _schema(computer: bool, watch: bool = False) -> dict:
+    if not computer and not watch:
         return SCHEMA
     schema = json.loads(json.dumps(SCHEMA))
-    schema["properties"]["action"]["enum"].append("computer")
-    schema["properties"]["action"]["description"] += "; computer = hand it to Vesper's computer agent (an app, window, setting, file or website on this computer)"
+    if computer:
+        schema["properties"]["action"]["enum"].append("computer")
+        schema["properties"]["action"]["description"] += "; computer = hand it to Vesper's computer agent (an app, window, setting, file or website on this computer)"
+    if watch:
+        schema["properties"]["action"]["enum"] += ["watch", "unwatch"]
+        schema["properties"]["action"]["description"] += "; watch / unwatch = add or remove a project from the ones Vesper watches"
+        schema["properties"]["project"] = {"type": "string", "description": "For watch/unwatch: the project name the user said. Empty otherwise."}
     return schema
 
 
-async def ask(question: str, history: list[dict], summaries: list[dict], computer: bool = False) -> dict:
-    """`computer`: the asker (Vesper for Linux) has a computer agent, so `action` may be "computer"."""
+def _apply_watch(ans: dict, watch, summaries: list[dict]) -> None:
+    """Carries out watch / unwatch on the server, so every Vesper sees the same list, and words the reply."""
+    from .watch import resolve
+    on = ans.get("action") == "watch"
+    watched = watch.projects()
+    said = str(ans.get("project") or "").strip()
+    target = resolve(said, summaries, watched) if said else None
+    if not target and ans.get("session_ids"):
+        s = next((s for s in summaries if s.get("id") == ans["session_ids"][0]), None)
+        if s and s.get("cwd"):
+            target = {"cwd": s["cwd"], "name": s.get("projectName") or Path(s["cwd"]).name}
+    if not target:
+        ans["answer"] = f"I couldn't find a project called {said or 'that'}. Right-click the orb and open Watching to pick one."
+        ans["action"] = "none"
+        return
+    if not on and not any(p["cwd"] == target["cwd"] for p in watched):
+        ans["answer"] = f"I'm not watching {target['name']}."
+    else:
+        watch.set(target["cwd"], target["name"], on)
+        ans["answer"] = (f"Watching {target['name']}. I'll tell you when its agents need you, finish or get stuck." if on
+                         else f"Stopped watching {target['name']}. I won't bring it up unless you ask.")
+    ans["session_ids"] = []
+
+
+async def ask(question: str, history: list[dict], summaries: list[dict], computer: bool = False, watch=None) -> dict:
+    """`computer`: the asker (Vesper for Linux) has a computer agent, so `action` may be "computer".
+    `watch`: a WatchList; Vesper then reports only on watched projects and can change the list by voice."""
     claude = shutil.which("claude")
     if not claude:
         raise RuntimeError("claude CLI not found")
     now = time.time() * 1000
     live = [s for s in summaries if not s.get("headless") and not s.get("owner") and now - (s.get("updatedAt") or 0) < ACTIVE_MS]
     live.sort(key=lambda s: -(s.get("updatedAt") or 0))
-    sessions = "\n".join(_line(s, now) for s in live[:30]) or "(no active sessions)"
     convo = "\n".join(f"{m.get('role', 'user').upper()}: {str(m.get('text', ''))[:600]}" for m in history[-6:])
-    text = f"{PROMPT}{COMPUTER if computer else ''}\n\nSESSIONS (newest first):\n{sessions}\n\n" + (f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else "") + f"USER NOW: {question}"
+    if watch is None:
+        sessions = "SESSIONS (newest first):\n" + ("\n".join(_line(s, now) for s in live[:30]) or "(no active sessions)")
+    else:
+        projects = watch.projects()
+        mine = [s for s in live if watch.watches(s, projects)]
+        other = [s for s in live if not watch.watches(s, projects)]
+        sessions = ("WATCHED PROJECTS: " + (", ".join(p["name"] for p in projects) or "(none)") + "\n\n"
+                    "SESSIONS YOU WATCH (newest first):\n" + ("\n".join(_line(s, now) for s in mine[:30]) or "(none)") + "\n\n"
+                    "OTHER SESSIONS (not watched: only if the user names one or its project):\n"
+                    + ("\n".join(_line(s, now) for s in other[:30]) or "(none)"))
+    text = (f"{PROMPT}{COMPUTER if computer else ''}{WATCH if watch is not None else ''}\n\n{sessions}\n\n"
+            + (f"CONVERSATION SO FAR:\n{convo}\n\n" if convo else "") + f"USER NOW: {question}")
     env = {**os.environ, "AGENT_PLAYER_CHILD": "1"}
     proc = await asyncio.create_subprocess_exec(
         claude, "-p", "Answer the user's message on stdin.", "--model", MODEL, "--output-format", "json",
-        "--tools", "", "--no-session-persistence", "--json-schema", json.dumps(_schema(computer)),
+        "--tools", "", "--no-session-persistence", "--json-schema", json.dumps(_schema(computer, watch is not None)),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=str(Path.home()))
     try:
         out, _ = await asyncio.wait_for(proc.communicate(text.encode()), timeout=90)
@@ -111,4 +159,8 @@ async def ask(question: str, history: list[dict], summaries: list[dict], compute
     known = {s["id"] for s in live}
     ans["session_ids"] = [i for i in ans.get("session_ids") or [] if i in known][:4]
     ans["cost"] = float(res.get("total_cost_usd") or 0)
+    if watch is not None:
+        if ans.get("action") in ("watch", "unwatch"):
+            _apply_watch(ans, watch, summaries)
+        ans["watching"] = watch.projects()
     return ans

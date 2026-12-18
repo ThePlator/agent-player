@@ -27,6 +27,7 @@ from .briefs import Briefs
 from . import hooks as cc_hooks
 from .runner import MODES, Runner
 from .sessions import SUMMARY_HOOKS, SessionStore
+from .watch import WatchList, recent_projects
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB = ROOT / "web"
@@ -688,15 +689,36 @@ class VesperAsk(BaseModel):
     q: str = Field(min_length=1, max_length=2000)
     history: list[dict] = Field(default_factory=list, max_length=12)
     computer: bool = False  # the asker can hand computer tasks to its own agent
+    watch: bool = False  # the asker reports only on watched projects (Vesper for Linux)
+
+
+WATCH = WatchList(DATA / "vesper-watch.json")
 
 
 @app.post("/api/vesper/ask")
 async def vesper_ask(body: VesperAsk):
     from . import vesper
     try:
-        return await vesper.ask(body.q, body.history, store.list(), body.computer)
+        return await vesper.ask(body.q, body.history, store.list(), body.computer, WATCH if body.watch else None)
     except (RuntimeError, OSError, ValueError) as e:
         raise HTTPException(502, str(e))
+
+
+class WatchChange(BaseModel):
+    cwd: str = Field(min_length=1, max_length=1000)
+    name: str = Field(default="", max_length=200)
+    on: bool
+
+
+@app.get("/api/vesper/watch")
+def vesper_watch():
+    """The projects Vesper watches, and recent ones to pick from."""
+    return {"projects": WATCH.projects(), "recent": recent_projects(store.list())}
+
+
+@app.post("/api/vesper/watch")
+def vesper_watch_set(body: WatchChange):
+    return {"projects": WATCH.set(body.cwd, body.name, body.on), "recent": recent_projects(store.list())}
 
 
 @app.get("/sw.js")

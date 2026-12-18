@@ -51,6 +51,7 @@ class Reply:
     action: str = "none"
     ok: bool = True
     cost: float = 0.0
+    watching: list | None = None  # the watched projects, when the server sent them
 
 
 class Brain:
@@ -70,7 +71,7 @@ class Brain:
         except ServerError as e:
             return Reply(e.explanation, ok=False)
         reply = Reply(str(ans.get("answer") or ""), list(ans.get("session_ids") or []), str(ans.get("action") or "none"),
-                      cost=float(ans.get("cost") or 0))
+                      cost=float(ans.get("cost") or 0), watching=ans.get("watching") if isinstance(ans.get("watching"), list) else None)
         if reply.action == "computer":  # the app hands it to the computer agent and records the outcome
             reply.session_ids = []
             return reply
