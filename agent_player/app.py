@@ -513,13 +513,23 @@ async def stop_trace(body: RepoReq):
 _recent_notes: dict[tuple, float] = {}
 
 
-def _osascript(title: str, subtitle: str, text: str) -> None:
+def _desktop_notify(title: str, subtitle: str, text: str) -> None:
+    """A desktop banner: Notification Center on macOS, the freedesktop notification daemon (notify-send) on Linux."""
+    import shutil
     import subprocess
+    import sys
 
     q = lambda x: str(x).replace("\\", "").replace('"', "'")[:220]
-    script = f'display notification "{q(text)}" with title "{q(title)}" subtitle "{q(subtitle)}" sound name "Glass"'
+    if sys.platform == "darwin":
+        script = f'display notification "{q(text)}" with title "{q(title)}" subtitle "{q(subtitle)}" sound name "Glass"'
+        cmd = ["osascript", "-e", script]
+    elif shutil.which("notify-send"):  # libnotify-bin on Debian/Ubuntu, libnotify on Fedora/Arch
+        body = "\n".join(x for x in (q(subtitle), q(text)) if x)
+        cmd = ["notify-send", "--app-name=Agent Player", "--icon=dialog-information", q(title), body]
+    else:
+        return  # no notifier installed: the in-app toast still shows
     try:
-        subprocess.Popen(["osascript", "-e", script], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
         pass
 
@@ -551,7 +561,7 @@ def notify_raw(title: str, text: str, url: str, project: str, kind: str = "info"
     if sid and _vesper_running():
         return  # one notification: Vesper's card, which opens into the panel when clicked
     if _load("notify.json", {}).get("desktop", True):
-        _osascript(f"Agent Player · {title}", f"{project} · {session_title}"[:120] if session_title else project, text or "")
+        _desktop_notify(f"Agent Player · {title}", f"{project} · {session_title}"[:120] if session_title else project, text or "")
 
 
 def notify_session(sid: str, title: str, text: str, kind: str = "info") -> None:

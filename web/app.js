@@ -1426,7 +1426,7 @@ async function openAlerts() {
   const h = c.hooks;
   $('#alertsBody').innerHTML = `<div class="eyebrow">Alerts</div>
     <p class="muted-copy">You get a desktop notification and a toast when an agent <b>needs you</b> (a question, a plan to approve, a permission prompt), <b>finishes</b> (review it) or <b>fails</b>.</p>
-    <label class="chk"><input type="checkbox" id="desk" ${c.desktop ? 'checked' : ''}/> macOS notifications</label>
+    <label class="chk"><input type="checkbox" id="desk" ${c.desktop ? 'checked' : ''}/> Desktop notifications</label>
     <div class="pcard" style="margin-top:10px"><b>Claude Code hooks</b> ${h.installed ? '<span class="tag tag--green">on</span>' : '<span class="tag tag--red">off</span>'}
       <p class="muted-copy">They tell Agent Player the moment any session (VS Code, terminal or headless) asks for permission, waits for you or stops. Each is one 1-second <code>curl</code> to this app that always exits 0, in <code>${esc(h.file)}</code>.</p>
       ${h.installed ? '<button class="tool" id="hooksOff" type="button">Remove hooks</button>' : '<button class="btn-pop" id="hooksOn" type="button">Install hooks</button>'}</div>
