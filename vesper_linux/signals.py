@@ -1,7 +1,8 @@
-"""Which sessions deserve a card: the same rules as the Mac app's Models.swift."""
+"""Which sessions deserve a card: the same rules as the Mac app's Models.swift, for watched projects only."""
 
 from __future__ import annotations
 
+import os
 import time
 
 DONE, NEEDS, STUCK, WORKING, UPDATE, IDLE = "done", "needs", "stuck", "working", "update", "idle"
@@ -72,17 +73,28 @@ def spoken(card: dict) -> str:
     return f"{who} is stuck. {card['line']}"
 
 
+def covers(project_cwd: str, session_cwd: str) -> bool:
+    """A watched project folder covers its own sessions and those in its subfolders."""
+    a, b = os.path.normpath(project_cwd or "."), os.path.normpath(session_cwd or ".")
+    return bool(project_cwd and session_cwd) and (b == a or b.startswith(a.rstrip("/") + "/"))
+
+
 class Watcher:
-    """Holds the live sessions and reports the ones that just started needing a briefing."""
+    """Holds the live sessions and reports the ones that just started needing a briefing.
+    Only sessions in watched projects count: the rest are the user's own work, not Vesper's to raise."""
 
     def __init__(self):
         self.sessions: dict[str, dict] = {}
         self.last: dict[str, str] = {}
         self.seeded = False
+        self.watched: list[dict] = []  # [{cwd, name}], from Agent Player; empty means stay quiet
 
-    @staticmethod
-    def relevant(s: dict, now: float) -> bool:
-        return bool(s.get("id")) and not s.get("headless") and not s.get("owner") and now - (s.get("updatedAt") or 0) < ACTIVE_MS
+    def is_watched(self, s: dict) -> bool:
+        return any(covers(p.get("cwd") or "", s.get("cwd") or "") for p in self.watched)
+
+    def relevant(self, s: dict, now: float) -> bool:
+        return (bool(s.get("id")) and not s.get("headless") and not s.get("owner")
+                and now - (s.get("updatedAt") or 0) < ACTIVE_MS and self.is_watched(s))
 
     def update(self, items: list[dict], full: bool = False) -> list[dict]:
         now = time.time() * 1000
@@ -110,4 +122,4 @@ class Watcher:
 
     def still_needs(self, sid: str) -> bool:
         s = self.sessions.get(sid)
-        return bool(s) and signal(s) == NEEDS
+        return bool(s) and signal(s) == NEEDS and self.is_watched(s)

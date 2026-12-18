@@ -448,6 +448,17 @@ def build_menu(parent, vesper) -> QMenu:
         vesper.talk, enabled=bool(hear))
     add("Type a question…", vesper.ask_box.open)
     add("What's waiting for me?", vesper.show_waiting)
+    watching = m.addMenu("Watching")
+    watched = {p["cwd"] for p in vesper.watcher.watched}
+    projects = list(vesper.watcher.watched) + [p for p in vesper.recent_projects if p["cwd"] not in watched]
+    for p in projects[:15]:
+        a = QAction(p.get("name") or p["cwd"], watching, checkable=True)
+        a.setChecked(p["cwd"] in watched)
+        a.setToolTip(p["cwd"])
+        a.toggled.connect(lambda on, p=p: vesper.toggle_watch(p, on))
+        watching.addAction(a)
+    if not projects:
+        watching.addAction(QAction("No recent projects", watching, enabled=False))
     m.addSeparator()
     add("Speak answers", lambda on: vesper.settings.set("speak", on), checked=vesper.settings["speak"])
     add("Keep listening after replies", lambda on: vesper.settings.set("conversation", on), checked=vesper.settings["conversation"])

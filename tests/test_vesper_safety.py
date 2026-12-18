@@ -257,3 +257,76 @@ class ComputerRouting(unittest.TestCase):
         self.assertGreater(hooks["timeout"], approval.WAIT_SECONDS)
         self.assertIn("mcp__vesper", cmd[cmd.index("--allowedTools") + 1])
         self.assertEqual(label("mcp__vesper__open_app", {"name": "Settings"}), "Opening Settings")
+
+
+class Watching(unittest.TestCase):
+    """Vesper reports only on projects the user chose to watch."""
+
+    def sessions(self):
+        now = __import__("time").time() * 1000
+        return [{"id": "a", "cwd": "/home/me/agent-player", "projectName": "agent-player", "status": "permission",
+                 "attention": {"kind": "permission", "text": "Bash"}, "updatedAt": now},
+                {"id": "b", "cwd": "/home/me/agent-player/web", "projectName": "agent-player", "status": "done", "updatedAt": now - 5},
+                {"id": "c", "cwd": "/home/me/jobradar", "projectName": "JobRadar", "status": "permission",
+                 "attention": {"kind": "permission", "text": "Edit"}, "updatedAt": now - 10}]
+
+    def test_nothing_watched_means_quiet(self):
+        from vesper_linux.signals import Watcher
+        w = Watcher()
+        w.update(self.sessions(), True)
+        changed = [dict(s, updatedAt=s["updatedAt"] + 1, status="stuck") for s in self.sessions()]
+        self.assertEqual(w.update(changed), [])
+        self.assertEqual(w.waiting(), [])
+
+    def test_only_the_watched_project(self):
+        from vesper_linux.signals import Watcher
+        w = Watcher()
+        w.watched = [{"cwd": "/home/me/agent-player", "name": "agent-player"}]
+        w.update(self.sessions(), True)
+        self.assertEqual([c["sid"] for c in w.waiting()], ["a"])  # JobRadar also waits, but isn't watched
+        raised = w.update([dict(self.sessions()[2], status="stuck", attention=None)])
+        self.assertEqual(raised, [])
+        self.assertFalse(w.still_needs("c"))
+
+    def test_watch_list_file_and_matching(self):
+        from agent_player.watch import WatchList, covers, resolve
+        self.assertTrue(covers("/home/me/agent-player", "/home/me/agent-player/web"))
+        self.assertFalse(covers("/home/me/agent", "/home/me/agent-player"))
+        with tempfile.TemporaryDirectory() as d:
+            wl = WatchList(__import__("pathlib").Path(d) / "vesper-watch.json")
+            self.assertEqual(wl.projects(), [])
+            target = resolve("job radar", self.sessions())
+            self.assertEqual(target, {"cwd": "/home/me/jobradar", "name": "JobRadar"})
+            wl.set(target["cwd"], target["name"], True)
+            self.assertTrue(wl.watches(self.sessions()[2]))
+            self.assertFalse(wl.watches(self.sessions()[0]))
+            wl.set(target["cwd"], target["name"], False)
+            self.assertEqual(wl.projects(), [])
+            self.assertIsNone(resolve("nothing like it", self.sessions()))
+
+    def test_voice_watch_and_unwatch(self):
+        from pathlib import Path
+        from agent_player import vesper
+        from agent_player.watch import WatchList
+        with tempfile.TemporaryDirectory() as d:
+            wl = WatchList(Path(d) / "w.json")
+            ans = {"answer": "ok", "action": "watch", "project": "JobRadar", "session_ids": []}
+            vesper._apply_watch(ans, wl, self.sessions())
+            self.assertEqual([p["name"] for p in wl.projects()], ["JobRadar"])
+            self.assertIn("Watching JobRadar", ans["answer"])
+            ans = {"answer": "ok", "action": "unwatch", "project": "agent player", "session_ids": []}
+            vesper._apply_watch(ans, wl, self.sessions())
+            self.assertIn("not watching agent-player", ans["answer"])
+            ans = {"answer": "ok", "action": "unwatch", "project": "jobradar", "session_ids": []}
+            vesper._apply_watch(ans, wl, self.sessions())
+            self.assertEqual(wl.projects(), [])
+            ans = {"answer": "ok", "action": "watch", "project": "Nonexistent", "session_ids": []}
+            vesper._apply_watch(ans, wl, self.sessions())
+            self.assertIn("couldn't find", ans["answer"])
+            self.assertEqual(ans["action"], "none")
+
+    def test_web_page_ask_is_unchanged(self):
+        from agent_player import vesper
+        self.assertNotIn("watch", vesper._schema(False)["properties"]["action"]["enum"])
+        self.assertIn("watch", vesper._schema(True, True)["properties"]["action"]["enum"])
+        self.assertNotIn("project", vesper.SCHEMA["properties"])

@@ -40,6 +40,7 @@ class Vesper(QObject):
     sent = pyqtSignal(str, str)
     approval_requested = pyqtSignal(object, str)
     stepped = pyqtSignal(str)
+    watching_arrived = pyqtSignal(object, object)  # watched projects, recent projects (or None to keep)
 
     def __init__(self, app: QApplication):
         super().__init__()
@@ -85,6 +86,8 @@ class Vesper(QObject):
         self.sent.connect(self.on_sent)
         self.approval_requested.connect(self.on_approval)
         self.stepped.connect(self.on_step)
+        self.watching_arrived.connect(self.on_watching)
+        self.recent_projects: list[dict] = []
 
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -114,6 +117,8 @@ class Vesper(QObject):
         online = None
         while not self.stop.is_set():
             try:
+                watching = self.server.watching()
+                self.watching_arrived.emit(watching.get("projects") or [], watching.get("recent") or [])
                 items = self.server.sessions()
                 if online is not True:
                     online = True
@@ -139,6 +144,23 @@ class Vesper(QObject):
             if card.kind == NEEDS and card.key and not self.watcher.still_needs(card.key.removeprefix("s:")):
                 self.cards.remove(card)
         self.orb.set_badge(len(self.watcher.waiting()))
+
+    # ---- what Vesper watches ----
+    def on_watching(self, projects: list, recent) -> None:
+        self.watcher.watched = list(projects)
+        if recent is not None:
+            self.recent_projects = list(recent)
+        for card in list(self.cards.cards):  # a project you stopped watching takes its cards with it
+            s = self.watcher.sessions.get((card.key or "").removeprefix("s:")) if (card.key or "").startswith("s:") else None
+            if s and not self.watcher.is_watched(s):
+                self.cards.remove(card)
+        self.orb.set_badge(len(self.watcher.waiting()))
+
+    def toggle_watch(self, project: dict, on: bool) -> None:
+        def work():
+            res = self.server.set_watch(project["cwd"], project.get("name") or "", on)
+            self.watching_arrived.emit(res.get("projects") or [], res.get("recent"))
+        self.run_bg(work)
 
     def session_card(self, c: dict) -> Card:
         card = Card(c["kind"], c["project"], key="s:" + c["sid"])
@@ -438,6 +460,8 @@ class Vesper(QObject):
             first = reply.session_ids[0]
             buttons.append(("Take me there", lambda: self.run_bg(lambda: self.brain.act("focus", first)), False))
         card.set_buttons(buttons)
+        if reply.watching is not None:
+            self.on_watching(reply.watching, None)
         card.key = f"answer:{turn}"
         card.expire_in(8 if reply.action == "done" else 60)
         self.cards.refresh()
