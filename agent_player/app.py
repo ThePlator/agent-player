@@ -746,8 +746,11 @@ _came_from: dict = {}  # the app you were in before Vesper took you somewhere ("
 
 
 def _front_app() -> dict | None:
-    """The frontmost app, via lsappinfo (needs no macOS permission)."""
+    """The frontmost app: lsappinfo on macOS (needs no permission), xdotool on Linux (X11 or XWayland windows)."""
     import subprocess
+    import sys
+    if sys.platform != "darwin":
+        return _front_window_linux()
     try:
         asn = subprocess.run(["lsappinfo", "front"], capture_output=True, text=True, timeout=2).stdout.strip()
         out = subprocess.run(["lsappinfo", "info", "-only", "bundleid", "-only", "name", asn], capture_output=True, text=True, timeout=2).stdout
@@ -757,6 +760,32 @@ def _front_app() -> dict | None:
     b = re.search(r'"CFBundleIdentifier"="([^"]+)"', out)
     n = re.search(r'"LSDisplayName"="([^"]+)"', out)
     return dict(bundle=b.group(1), name=n.group(1) if n else b.group(1)) if b else None
+
+
+def _xdotool(*args: str) -> str:
+    import shutil
+    import subprocess
+    if not shutil.which("xdotool") or not os.environ.get("DISPLAY"):
+        return ""
+    try:
+        return subprocess.run(["xdotool", *args], capture_output=True, text=True, timeout=2).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def _front_window_linux() -> dict | None:
+    """The focused window on Linux. Pure Wayland sessions don't expose it, so this returns None there."""
+    wid = _xdotool("getactivewindow")
+    if not wid.isdigit():
+        return None
+    name = _xdotool("getwindowname", wid) or "your last window"
+    return dict(bundle=f"x11:{wid}", name=name[:80], wid=wid)
+
+
+def _blocked_app(app: dict) -> bool:
+    if app.get("bundle") in BLOCKED_BUNDLES:
+        return True
+    return app.get("wid") is not None and any(b in app.get("name", "").lower() for b in ("whatsapp", "telegram"))
 
 
 @app.post("/api/focus")
@@ -776,10 +805,16 @@ def focus(body: Focus):
 @app.post("/api/back")
 def back():
     """Return to the app you were using before Vesper took you somewhere."""
+    import sys
     if not _came_from:
+        if sys.platform != "darwin" and _front_window_linux() is None:
+            raise HTTPException(501, "Take me back needs xdotool and an X11 session (on Wayland, apps don't share which window is in front).")
         raise HTTPException(404, "I haven't taken you anywhere yet")
-    if _came_from["bundle"] in BLOCKED_BUNDLES:
+    if _blocked_app(_came_from):
         raise HTTPException(403, f"You were in {_came_from['name']}; Vesper never opens it. Switch back yourself.")
+    if _came_from.get("wid"):
+        _xdotool("windowactivate", _came_from["wid"])
+        return dict(ok=True, name=_came_from["name"])
     import subprocess
     subprocess.Popen(["open", "-b", _came_from["bundle"]], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     return dict(ok=True, name=_came_from["name"])
