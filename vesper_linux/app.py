@@ -7,6 +7,7 @@ running app, which is how push-to-talk works on Wayland, where apps can't grab g
 
 from __future__ import annotations
 
+import json
 import os
 import socket
 import threading
@@ -15,7 +16,7 @@ import time
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 from PyQt6.QtWidgets import QApplication
 
-from . import config
+from . import approval, config
 from .brain import Brain, Reply
 from .control import send_command, socket_path
 from .hear import HearError, Hearing
@@ -36,6 +37,7 @@ class Vesper(QObject):
     state_changed = pyqtSignal()
     command_received = pyqtSignal(str)
     sent = pyqtSignal(str, str)
+    approval_requested = pyqtSignal(object, str)
 
     def __init__(self, app: QApplication):
         super().__init__()
@@ -52,6 +54,7 @@ class Vesper(QObject):
         self.thinking = False
         self.speaking = False
         self.turn = 0
+        self.approval: dict | None = None  # the one action waiting for the user's yes
 
         load_fonts()
         self.orb = Orb()
@@ -76,6 +79,7 @@ class Vesper(QObject):
         self.state_changed.connect(self.show_state)
         self.command_received.connect(self.on_command)
         self.sent.connect(self.on_sent)
+        self.approval_requested.connect(self.on_approval)
 
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -194,6 +198,78 @@ class Vesper(QObject):
             card.lines[-1].setText(text)
             card.expire_in(5)
 
+    # ---- approval: nothing irreversible happens without the user's clear yes ----
+    def on_approval(self, conn, raw: str) -> None:
+        try:
+            info = json.loads(raw)
+            summary = str(info.get("summary") or "").strip()
+        except (ValueError, AttributeError):
+            summary = ""
+        if not summary or self.approval:
+            self._answer(conn, False, "Another approval is already waiting." if summary else "Unreadable request.")
+            return
+        card = Card("approve", key="approval")
+        card.add_line(summary)
+        if info.get("detail"):
+            card.add_line(str(info["detail"]), "note")
+        hint = card.add_line("Say “haan” to go ahead or “nahi” to cancel.", "you")
+        timer = QTimer(card, singleShot=True, interval=int((approval.WAIT_SECONDS - 5) * 1000))
+        timer.timeout.connect(lambda: self.finish_approval(False, "The user didn't answer in time, so nothing was done."))
+        self.approval = {"conn": conn, "card": card, "hint": hint, "timer": timer}
+        card.set_buttons([("Approve", lambda: self.finish_approval(True), True),
+                          ("Don't", lambda: self.finish_approval(False, "The user said no, so nothing was done."), False)])
+        card.closed.connect(lambda _: self.finish_approval(False, "The user dismissed it, so nothing was done."))
+        self.cards.add(card)
+        self.orb.show()
+        self.orb.raise_()
+        timer.start()
+        if self.settings["speak"]:
+            self.speaker.stop()
+
+            def work():
+                self.speaking = True
+                self.state_changed.emit()
+                try:
+                    self.speaker.speak(f"{summary}. Go ahead?")
+                finally:
+                    self.speaking = False
+                    self.state_changed.emit()
+                if self.hearing.engine():
+                    self.command_received.emit("approval-listen")
+
+            threading.Thread(target=work, daemon=True).start()
+
+    def answer_approval(self, text: str) -> None:
+        verdict = approval.spoken_answer(text)
+        if verdict is None:
+            if self.approval:
+                self.approval["hint"].setText((f"You: {text}. " if text else "") + "I didn't catch a clear yes or no. Use the buttons, or press talk and say it again.")
+            return
+        self.finish_approval(verdict, "" if verdict else f"The user said no (“{text}”), so nothing was done.")
+
+    def finish_approval(self, ok: bool, why: str = "") -> None:
+        pending, self.approval = self.approval, None
+        if not pending:
+            return
+        pending["timer"].stop()
+        if self.listen_stop:
+            self.listen_stop.set()
+        self._answer(pending["conn"], ok, why)
+        card = pending["card"]
+        if card in self.cards.cards:
+            pending["hint"].setText("Approved. Going ahead." if ok else "Cancelled. Nothing was done.")
+            card.set_buttons([])
+            card.expire_in(5)
+
+    @staticmethod
+    def _answer(conn, ok: bool, why: str = "") -> None:
+        try:
+            conn.sendall(("yes\n" if ok else f"no {why}\n").encode())
+        except OSError:
+            pass  # the asker already gave up; nothing runs either way
+        finally:
+            conn.close()
+
     # ---- talking ----
     def talk_or_type(self) -> None:
         if self.hearing.engine() or self.listen_stop or self.speaking:
@@ -208,12 +284,15 @@ class Vesper(QObject):
             return
         if self.speaking:
             self.speaker.stop()
-        if self.thinking:
+        if self.thinking and not self.approval:
             return
         stop = threading.Event()
         self.listen_stop = stop
         self.show_state()
-        self.cards.add(Card("answer", "listening…", key="turn")).add_line("…", "you")
+        if self.approval:
+            self.approval["hint"].setText("Listening…")
+        else:
+            self.cards.add(Card("answer", "listening…", key="turn")).add_line("…", "you")
         threading.Thread(target=self._listen, args=(stop,), daemon=True).start()
 
     def _listen(self, stop: threading.Event) -> None:
@@ -234,11 +313,17 @@ class Vesper(QObject):
             self.heard.emit("")
 
     def on_partial(self, text: str) -> None:
+        if self.approval:
+            self.approval["hint"].setText(f"You: {text}" if text and text != "…" else "…")
+            return
         card = self.cards.find("turn")
         if card and card.lines:
             card.lines[0].setText(f"You: {text}" if text and text != "…" else text)
 
     def on_heard(self, text: str) -> None:
+        if self.approval:
+            self.answer_approval(text)
+            return
         if not text:
             card = self.cards.find("turn")
             if card and card.kind == "answer" and not self.thinking:
@@ -360,14 +445,18 @@ class Vesper(QObject):
                 continue
             except OSError:
                 break
-            with conn:
-                conn.settimeout(2)
-                try:
-                    line = conn.recv(4096).decode("utf-8", "replace").strip()
-                except OSError:
-                    continue
-                if line:
-                    self.command_received.emit(line)
+            conn.settimeout(2)
+            try:
+                line = conn.recv(16384).decode("utf-8", "replace").strip()
+            except OSError:
+                conn.close()
+                continue
+            if line.startswith("approve "):  # the asker waits on this connection for the answer
+                self.approval_requested.emit(conn, line.removeprefix("approve "))
+                continue
+            conn.close()
+            if line:
+                self.command_received.emit(line)
         srv.close()
         try:
             path.unlink()
@@ -386,6 +475,9 @@ class Vesper(QObject):
             self.speaker.stop()
         elif cmd == "ask" and arg:
             self.ask(arg)
+        elif cmd == "approval-listen":
+            if self.approval and not self.listen_stop:
+                self.talk()
         elif cmd == "waiting":
             self.show_waiting()
         elif cmd == "show":
