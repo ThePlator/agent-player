@@ -68,6 +68,18 @@ def _line(sm: dict, now: float) -> str:
     return "\n".join(parts)
 
 
+def _why(code: int | None, res, err: bytes) -> str:
+    """The claude CLI's own reason, in one line, so a failure can be fixed instead of guessed at."""
+    if isinstance(res, dict) and res.get("is_error"):
+        return str(res.get("result") or res.get("subtype") or "the claude CLI reported an error")[:240]
+    lines = [l.strip() for l in (err or b"").decode("utf-8", "replace").splitlines() if l.strip()]
+    if lines:
+        return lines[-1][:240]
+    if isinstance(res, dict) and res.get("result"):
+        return "it replied without the structured answer (update Claude Code: claude update)"
+    return f"the claude CLI exited with code {code}"
+
+
 async def ask(question: str, history: list[dict], summaries: list[dict]) -> dict:
     claude = shutil.which("claude")
     if not claude:
@@ -84,14 +96,17 @@ async def ask(question: str, history: list[dict], summaries: list[dict]) -> dict
         "--tools", "", "--no-session-persistence", "--json-schema", json.dumps(SCHEMA),
         stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env, cwd=str(Path.home()))
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(text.encode()), timeout=90)
+        out, err = await asyncio.wait_for(proc.communicate(text.encode()), timeout=90)
     except asyncio.TimeoutError:
         proc.kill()
         raise RuntimeError("Vesper took too long to answer")
-    res = json.loads(out.decode() or "{}")
-    ans = res.get("structured_output")
+    try:
+        res = json.loads(out.decode() or "{}")
+    except ValueError:
+        res = {}
+    ans = res.get("structured_output") if isinstance(res, dict) else None
     if not isinstance(ans, dict) or not ans.get("answer"):
-        raise RuntimeError("Vesper could not answer right now")
+        raise RuntimeError("Vesper could not answer right now: " + _why(proc.returncode, res, err))
     known = {s["id"] for s in live}
     ans["session_ids"] = [i for i in ans.get("session_ids") or [] if i in known][:4]
     ans["cost"] = float(res.get("total_cost_usd") or 0)
