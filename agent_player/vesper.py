@@ -89,6 +89,8 @@ async def ask(question: str, history: list[dict], summaries: list[dict]) -> dict
         proc.kill()
         raise RuntimeError("Vesper took too long to answer")
     res = json.loads(out.decode() or "{}")
+    if res.get("is_error") and "authenticate" in str(res.get("result")):
+        raise RuntimeError("Claude Code is signed out. Run `claude auth login` in a terminal, then ask again.")
     ans = res.get("structured_output")
     if not isinstance(ans, dict) or not ans.get("answer"):
         raise RuntimeError("Vesper could not answer right now")

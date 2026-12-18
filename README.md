@@ -47,7 +47,8 @@ sudo apt install libportaudio2 libxcb-cursor0 espeak-ng xdotool libnotify-bin
 - **Cards** appear above the orb when an agent needs you, finishes or gets stuck. Request cards have one-click options, sent after a 4-second countdown you can cancel. There's also **Open** (the dashboard) and **Take me there** (your editor).
 - **Speech in:**
   - `DEEPGRAM_API_KEY` in `.env` uses Deepgram Nova-3, tuned for Hinglish.
-  - Without a key: `.venv/bin/pip install faster-whisper` runs Whisper offline on the laptop. It downloads a model on first use.
+  - Otherwise `ELEVENLABS_API_KEY` uses ElevenLabs Scribe (records until you pause, then transcribes; no download).
+  - Without either key: `.venv/bin/pip install faster-whisper` runs Whisper offline on the laptop. It downloads a model on first use.
 - **Speech out:** ElevenLabs with `ELEVENLABS_API_KEY` (choose the voice from the menu), else Deepgram Aura, else `espeak-ng`.
 - **Wayland:** Vesper runs through XWayland so the orb can stay on top and be placed. Apps can't grab global keys on Wayland, so the shortcut is a system shortcut that runs `./vesper.sh talk`.
 - **Not in the Linux version yet** (tracked in issue #9): the "Vesper" wake word, hands-free sessions, talking over a reply without a key press (echo cancellation), and the animated chips.
