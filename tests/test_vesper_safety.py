@@ -164,7 +164,8 @@ class HandsServer(unittest.TestCase):
         self.assertEqual(init["result"]["serverInfo"]["name"], "vesper-linux")
         self.assertIsNone(self.s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
-        self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps"})
+        self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
+                                 "type_text", "press_keys", "click", "scroll", "screenshot"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -330,3 +331,51 @@ class Watching(unittest.TestCase):
         self.assertNotIn("watch", vesper._schema(False)["properties"]["action"]["enum"])
         self.assertIn("watch", vesper._schema(True, True)["properties"]["action"]["enum"])
         self.assertNotIn("project", vesper.SCHEMA["properties"])
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class KeysAndScreens(unittest.TestCase):
+    def test_keys(self):
+        from vesper_linux.hands.input import InputError, keysym, parse_keys
+        self.assertEqual(parse_keys("ctrl+t"), [0xFFE3, ord("t")])
+        self.assertEqual(parse_keys("Ctrl + Shift + N"), [0xFFE3, 0xFFE1, ord("n")])
+        self.assertEqual(parse_keys("cmd+l"), [0xFFE3, ord("l")])  # Mac habit → Ctrl
+        self.assertEqual(parse_keys("return"), [0xFF0D])
+        self.assertEqual(keysym("क"), 0x01000000 + ord("क"))
+        self.assertEqual(keysym("\n"), 0xFF0D)
+        with self.assertRaises(InputError):
+            parse_keys("hyper+banana")
+
+    def fake_input(self, front, windows):
+        from vesper_linux.hands.input import Input
+        hands = mock.Mock()
+        hands.front_names.return_value = front
+        hands.open_window_names.return_value = windows
+        i = Input(hands)
+        i._portal = mock.Mock()
+        return i
+
+    def test_never_types_or_clicks_into_whatsapp(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["Google Chrome", "(3) WhatsApp"], [])
+        for act in (lambda: i.type_text("hi"), lambda: i.press_keys("return"), lambda: i.click(10, 10), lambda: i.scroll(3)):
+            with self.assertRaises(InputError):
+                act()
+        i._portal.key.assert_not_called()
+        i._portal.button.assert_not_called()
+
+    def test_no_screenshot_while_whatsapp_is_open(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["ptyxis", "Terminal"], ["Google Chrome — web.whatsapp.com - Sameer", "ptyxis — Terminal"])
+        with self.assertRaises(InputError):
+            i.screenshot()
+        i._portal.screenshot.assert_not_called()
+
+    def test_sending_key_waits_for_yes(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["Google Chrome", "Gmail"], [])
+        with mock.patch.object(approval, "request", return_value=(False, "The user said no.")) as ask:
+            with self.assertRaises(InputError):
+                i.press_keys("ctrl+return", reason="Send the email to Nisha")
+        ask.assert_called_once_with("Send the email to Nisha")
+        i._portal.key.assert_not_called()
