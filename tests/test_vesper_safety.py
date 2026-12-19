@@ -168,7 +168,7 @@ class HandsServer(unittest.TestCase):
         self.assertIsNone(self.s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
         self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
-                                 "type_text", "press_keys", "click", "scroll", "screenshot"})
+                                 "type_text", "press_keys", "click", "scroll", "screenshot", "drag", "paste_text", "draw_diagram"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -513,6 +513,33 @@ class TabBudget(unittest.TestCase):
             self.assertFalse(self.s.call("open_link", {"url": "settings:bluetooth"})["isError"])  # not a tab
             self.request()
             self.assertFalse(self.s.call("open_link", {"url": "https://github.com/d"})["isError"])
+
+
+class Diagram(unittest.TestCase):
+    def test_boxes_arrows_and_layers(self):
+        from vesper_linux.hands import diagram
+        scene, boxes, arrows = diagram.build(["Client", "API Gateway"], [{"from": "Client", "to": "API Gateway", "label": "HTTPS"},
+                                                                         ["API Gateway", "Database"], {"from": "api gateway", "to": "Cache"}])
+        data = json.loads(scene)
+        self.assertEqual(data["type"], "excalidraw/clipboard")
+        self.assertEqual((boxes, arrows), (4, 3))  # Database and Cache added from the arrows; names match case-insensitively
+        rects = {e["id"]: e for e in data["elements"] if e["type"] == "rectangle"}
+        texts = {e["text"]: e for e in data["elements"] if e["type"] == "text"}
+        self.assertEqual(texts["Client"]["containerId"] in rects, True)
+        arrow = next(e for e in data["elements"] if e["type"] == "arrow")
+        self.assertIn(arrow["startBinding"]["elementId"], rects)
+        self.assertIn({"type": "arrow", "id": arrow["id"]}, rects[arrow["startBinding"]["elementId"]]["boundElements"])
+        xs = {t: rects[texts[t]["containerId"]]["x"] for t in ("Client", "API Gateway", "Database")}
+        self.assertLess(xs["Client"], xs["API Gateway"])
+        self.assertLess(xs["API Gateway"], xs["Database"])  # left to right by layer
+        self.assertEqual(texts["HTTPS"]["containerId"], arrow["id"])
+
+    def test_cycles_and_empty(self):
+        from vesper_linux.hands import diagram
+        _, boxes, arrows = diagram.build(["A", "B"], [["A", "B"], ["B", "A"]], "down")
+        self.assertEqual((boxes, arrows), (2, 2))
+        with self.assertRaises(ValueError):
+            diagram.build([], [])
 
 
 @unittest.skipIf(_atspi is None, "needs PyGObject")

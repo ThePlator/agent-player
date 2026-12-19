@@ -61,6 +61,20 @@ TOOLS = [
           {"x": {"type": "number", "description": "X in the screenshot."}, "y": {"type": "number", "description": "Y in the screenshot."},
            "count": _i("1 for a click, 2 for a double click."), "right": {"type": "boolean", "description": "Right click."},
            "reason": _s("Only when the click sends, posts, buys or deletes: what will happen, in words the user will hear.")}, ("x", "y")),
+    _tool("drag", "Press at one point, move to another and release (x, y from the latest screenshot): draw or move a shape, resize, select an area.",
+          {"x1": {"type": "number"}, "y1": {"type": "number"}, "x2": {"type": "number"}, "y2": {"type": "number"},
+           "app": _s("The app you're dragging in; if given, it must be the front window.")}, ("x1", "y1", "x2", "y2")),
+    _tool("paste_text", "Put text on the clipboard and paste it (ctrl+v) into the front app. Faster than type_text for long text, and works for any language (Hindi, emoji).",
+          {"text": _s("Text to paste."), "app": _s("The app you're pasting into; it must be the front window.")}, ("text", "app")),
+    _tool("draw_diagram", "Draw an architecture or flow diagram in Excalidraw in one step: give box names and arrows; it lays them out, "
+          "builds Excalidraw's own format and pastes it. Excalidraw must be the front window. Prefer this to drawing with drag.",
+          {"boxes": {"type": "array", "items": {"type": "string"}, "description": "Box labels, e.g. [\"Client\", \"API Gateway\", \"Backend\", \"Database\"]."},
+           "arrows": {"type": "array", "items": {"type": "object", "properties": {"from": {"type": "string"}, "to": {"type": "string"}, "label": {"type": "string"}}},
+                      "description": "Arrows between boxes by label, with an optional label on the arrow."},
+           "direction": {"type": "string", "enum": ["right", "down"], "description": "Flow left-to-right (default) or top-to-bottom."},
+           "colors": {"type": "object", "description": "Optional fill per box label, e.g. {\"Database\": \"#ffec99\"}."},
+           "app": _s("Window title to expect in front. Default: Excalidraw."),
+           "at": {"type": "array", "items": {"type": "number"}, "description": "[x, y] in the latest screenshot to centre the diagram on: pick empty canvas, or it lands under the pointer."}}, ("boxes", "arrows")),
     _tool("scroll", "Scroll the front window, or at a point from the latest screenshot. Positive amount scrolls down.",
           {"amount": _i("Steps; negative scrolls up."), "x": {"type": "number", "description": "Optional X."},
            "y": {"type": "number", "description": "Optional Y."}}, ("amount",)),
@@ -128,6 +142,16 @@ class Server:
                 if x is None or y is None:
                     return text("x and y are required.", True)
                 return text(self.input.click(x, y, int(num("count") or 1), bool(a.get("right")), str(a.get("reason") or "")))
+            if name == "drag":
+                pts = [num(k) for k in ("x1", "y1", "x2", "y2")]
+                if None in pts:
+                    return text("x1, y1, x2 and y2 are required.", True)
+                return text(self.input.drag(*pts, app=str(a.get("app") or "")))
+            if name == "paste_text":
+                return text(self.input.paste_text(str(a.get("text") or ""), str(a.get("app") or "")))
+            if name == "draw_diagram":
+                return text(self.input.draw_diagram(a.get("boxes") or [], a.get("arrows") or [], str(a.get("direction") or "right"),
+                                                    a.get("colors") if isinstance(a.get("colors"), dict) else None, str(a.get("app") or "Excalidraw"), a.get("at")))
             if name == "scroll":
                 return text(self.input.scroll(int(num("amount") or 5), num("x"), num("y")))
             if name == "screenshot":
