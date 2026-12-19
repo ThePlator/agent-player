@@ -125,7 +125,18 @@ def install_extension() -> None:
     target = config.Path.home() / ".local/share/gnome-shell/extensions" / EXTENSION
     shutil.rmtree(target, ignore_errors=True)
     shutil.copytree(source, target)
+    # GNOME refuses `gnome-extensions enable` for an extension it hasn't loaded yet, and on Wayland it loads new
+    # ones only at login. So turn it on in the settings GNOME reads at login, as well as live.
     subprocess.run(["gnome-extensions", "enable", EXTENSION], capture_output=True)
+    for key, present in (("enabled-extensions", True), ("disabled-extensions", False)):
+        raw = subprocess.run(["gsettings", "get", "org.gnome.shell", key], capture_output=True, text=True).stdout.strip()
+        try:
+            current = ast.literal_eval(raw.removeprefix("@as ")) if raw else []
+        except (ValueError, SyntaxError):
+            continue
+        wanted = [u for u in current if u != EXTENSION] + ([EXTENSION] if present else [])
+        if wanted != current:
+            subprocess.run(["gsettings", "set", "org.gnome.shell", key, str(wanted)], capture_output=True)
     if extension_state() == "running":
         print("Vesper Windows extension: running.")
     else:
