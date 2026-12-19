@@ -157,7 +157,9 @@ def main(argv: list[str]) -> int:
     prefer_xwayland()
     # Ubuntu's desktop portal refuses a second app id for the same connection. Harmless, but it reads like a crash.
     rules = os.environ.get("QT_LOGGING_RULES", "")
-    os.environ["QT_LOGGING_RULES"] = ";".join(r for r in (rules, "qt.qpa.services=false") if r)
+    # With the desktop accessibility switch on, screen-reader tools query Vesper's own window, and Qt logs each optional
+    # request it doesn't answer ("does not implement GetApplicationBusAddress"). Harmless, so it's hidden too.
+    os.environ["QT_LOGGING_RULES"] = ";".join(r for r in (rules, "qt.qpa.services=false", "qt.accessibility.atspi=false") if r)
     from .app import run
     return run()
 

@@ -23,7 +23,36 @@ from gi.repository import Gio, GLib  # noqa: E402
 BUS_NAME = "org.freedesktop.portal.Desktop"
 PATH = "/org/freedesktop/portal/desktop"
 CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "vesper"
-TOKEN_FILE = CONFIG / "remote-desktop-token"
+
+
+def app_id(cgroup: str | None = None) -> str:
+    """The app identity GNOME's portal sees for this process: an app's systemd scope ("app-gnome-com.example.App-42.scope"),
+    or "" for anything started from a terminal. A saved remote-desktop permission only works for the identity that saved it."""
+    import re
+    if cgroup is None:
+        try:
+            cgroup = Path("/proc/self/cgroup").read_text()
+        except OSError:
+            return ""
+    for unit in reversed(re.findall(r"/(app-[^/\s]+\.(?:scope|service))", cgroup)):
+        name = unit[4:].rsplit(".", 1)[0]
+        name = name.split("@", 1)[0] if unit.endswith(".service") else name.rsplit("-", 1)[0]
+        name = name.replace("\\x2d", "-")
+        parts = name.split("-", 1)
+        if len(parts) == 2 and parts[0] in ("gnome", "kde", "flatpak", "dbus", "snap", "Hyprland", "sway"):
+            name = parts[1]  # the launcher that started it
+        if re.fullmatch(r"[A-Za-z_][\w-]*(\.[A-Za-z_][\w-]*)+", name):
+            return name
+    return ""
+
+
+def token_file(identity: str | None = None) -> Path:
+    """One saved permission per app identity, so Vesper and other launchers don't overwrite each other's."""
+    identity = app_id() if identity is None else identity
+    return CONFIG / f"remote-desktop-token{'-' + identity if identity else ''}"
+
+
+TOKEN_FILE = token_file()
 IDLE_SECONDS = 120
 KEYBOARD, POINTER = 1, 2
 BTN_LEFT, BTN_RIGHT, BTN_MIDDLE = 0x110, 0x111, 0x112
