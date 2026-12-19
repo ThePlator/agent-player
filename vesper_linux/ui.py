@@ -44,7 +44,9 @@ def load_fonts() -> None:
 
 
 def font(size: float, weight: QFont.Weight = QFont.Weight.Normal, mono: bool = False) -> QFont:
-    f = QFont(MONO if mono else FONT)
+    f = QFont()
+    # Jost and JetBrains Mono have no Hindi letters: Noto Sans Devanagari draws Hindi, instead of whatever Qt finds.
+    f.setFamilies([MONO if mono else FONT, "Noto Sans Devanagari"])
     f.setPointSizeF(size)
     f.setWeight(weight)
     return f
