@@ -540,3 +540,18 @@ class Diagram(unittest.TestCase):
         self.assertEqual((boxes, arrows), (2, 2))
         with self.assertRaises(ValueError):
             diagram.build([], [])
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class PermissionIdentity(unittest.TestCase):
+    """GNOME ties a saved remote-desktop permission to the app that saved it: keep one per identity."""
+
+    def test_app_ids(self):
+        from vesper_linux.hands.portal import app_id, token_file
+        self.assertEqual(app_id("0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-com.anthropic.Claude-7436.scope\n"), "com.anthropic.Claude")
+        self.assertEqual(app_id("0::/user.slice/user@1000.service/app.slice/app-gnome-org.gnome.Ptyxis-3101.scope\n"), "org.gnome.Ptyxis")
+        self.assertEqual(app_id("0::/user.slice/user@1000.service/app.slice/app-gnome-vesper-5521.scope\n"), "")  # not a valid app id
+        self.assertEqual(app_id("0::/user.slice/user@1000.service/app.slice/vte-spawn-1f2e.scope\n"), "")  # a terminal
+        self.assertEqual(app_id("0::/user.slice/user@1000.service/app.slice/app-flatpak-org.example.App-99.scope\n"), "org.example.App")
+        self.assertNotEqual(token_file(""), token_file("com.anthropic.Claude"))
+        self.assertEqual(token_file("").name, "remote-desktop-token")  # Vesper from a terminal keeps the existing file
