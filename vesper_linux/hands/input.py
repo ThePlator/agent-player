@@ -15,11 +15,11 @@ import time
 from pathlib import Path
 
 from .. import approval, safety
+from .budget import PerRequest
 
 SHOT_WIDTH = 1024  # an overview is scaled to this width: about 800 tokens of the agent's context, not 1,900
 ZOOM_WIDTH = 1024  # a zoomed region keeps full detail up to this width
 SHOTS_PER_REQUEST = 6  # then the agent must read text or ask, instead of looking again and again
-TURN_FILE = "vesper-agent-turn"  # in the runtime folder; the computer agent writes a new id per request
 SAVE_DIR = Path.home() / "Pictures" / "Screenshots"
 
 KEYS = {
@@ -87,9 +87,7 @@ class Input:
         self._portal = None
         self.shot_size: tuple[int, int] | None = None  # size of the last screenshot the agent saw
         self.screen_size: tuple[int, int] | None = None  # the screen in physical pixels, from that screenshot
-        self.turn: str | None = None  # the request the screenshot count belongs to
-        self.shots = 0
-        self.last_shot = 0.0
+        self.shot_budget = PerRequest(SHOTS_PER_REQUEST)
 
     @property
     def portal(self):
@@ -197,20 +195,9 @@ class Input:
     # ---- seeing ----
     def _count_shot(self) -> None:
         """Up to SHOTS_PER_REQUEST screenshots per request; the count restarts with each new request."""
-        try:
-            from ..control import socket_path
-            turn = (socket_path().parent / TURN_FILE).read_text().strip()
-        except OSError:
-            turn = None
-        if turn is None and time.monotonic() - self.last_shot > 300:
-            turn = f"idle-{time.monotonic():.0f}"  # no agent marking requests: a quiet gap starts a new count
-        if turn is not None and turn != self.turn:
-            self.turn, self.shots = turn, 0
-        if self.shots >= SHOTS_PER_REQUEST:
+        if not self.shot_budget.take():
             raise InputError(f"That's {SHOTS_PER_REQUEST} screenshots for this request, the limit. Each one fills your memory fast. "
                              "Use read_window to read text, or stop and tell the user in one sentence what you couldn't see.")
-        self.shots += 1
-        self.last_shot = time.monotonic()
 
     def screenshot(self, save: bool = False, region: list | None = None) -> tuple[str, str]:
         """(base64 JPEG, note). `save`: the user asked for a screenshot, so keep the full-size file.
@@ -261,7 +248,7 @@ class Input:
                 path.replace(kept)
             else:
                 path.unlink(missing_ok=True)
-        left = SHOTS_PER_REQUEST - self.shots
+        left = self.shot_budget.left
         if zoom:
             ox, oy, step = zoom
             note = (f"Zoom of [{rx:.0f}, {ry:.0f}, {rw:.0f}, {rh:.0f}] at {size[0]}×{size[1]}. Clicks still use the overview's coordinates: "
