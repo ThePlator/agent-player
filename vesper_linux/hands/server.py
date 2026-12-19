@@ -11,6 +11,9 @@ import json
 import sys
 
 from .. import safety
+from .budget import PerRequest
+
+TABS_PER_REQUEST = 2  # every open_link of a web page is a new Chrome tab; research shouldn't pile them up
 
 
 def _tool(name: str, description: str, props: dict, required: tuple = ()) -> dict:
@@ -41,7 +44,7 @@ TOOLS = [
     _tool("focus", "Put keyboard focus on an element by its [handle].", {"id": _i("Handle.")}, ("id",)),
     _tool("open_app", "Open an installed app by name, e.g. Settings, Chrome, Files, Terminal, Calculator.",
           {"name": _s("App name or launcher id.")}, ("name",)),
-    _tool("open_link", "Open a web page in the default browser, a file path, a mailto: draft, or a Settings panel (settings:bluetooth, settings:display, settings:sound).",
+    _tool("open_link", "Open a web page in the default browser (always a NEW tab; at most 2 per request), a file path, a mailto: draft, or a Settings panel (settings:bluetooth, settings:display, settings:sound). Only to show the user something; to look things up use WebSearch, WebFetch or gh, which open no tabs.",
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
     _tool("type_text", "Type text into whatever has keyboard focus (click or focus the field first). Works in any app, Chrome included.",
@@ -75,6 +78,7 @@ class Server:
         from .input import Input
         self.hands = Hands()
         self.input = Input(self.hands)
+        self.tabs = PerRequest(TABS_PER_REQUEST)
 
     def call(self, name: str, a: dict) -> dict:
         def text(s: str, error: bool = False) -> dict:
@@ -106,7 +110,12 @@ class Server:
                 out = apps.open_app(str(a.get("name") or ""))
                 return text(out, out == safety.REFUSAL or out.startswith("No installed"))
             if name == "open_link":
-                out = apps.open_link(str(a.get("url") or ""))
+                url = str(a.get("url") or "").strip()
+                if url.lower().startswith(("http://", "https://")) and not self.tabs.take():
+                    return text(f"Not opened: that would be more than {TABS_PER_REQUEST} new browser tabs for this request, and every link opens "
+                                "a new tab. Navigate in the tab you already opened (press_keys ctrl+l with app=Google Chrome, type_text "
+                                "the URL, press return), or read the page with WebFetch, which opens no tab.", True)
+                out = apps.open_link(url)
                 return text(out, not out.startswith("Opened"))
             if name == "running_apps":
                 return text(self.hands.running_apps())

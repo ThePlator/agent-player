@@ -479,3 +479,37 @@ class TypingTarget(unittest.TestCase):
         i.press_keys("volumeup")
         i.press_keys("alt+tab")
         self.assertTrue(i._portal.key.called)
+
+
+class TabBudget(unittest.TestCase):
+    """Every web link is a new Chrome tab: at most 2 per request, then the agent must reuse its tab."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name})
+        self.env.start()
+        from vesper_linux.hands import server
+        from vesper_linux.hands.budget import PerRequest
+        self.s = server.Server.__new__(server.Server)
+        self.s.hands, self.s.input = mock.Mock(), mock.Mock()
+        self.s.tabs = PerRequest(server.TABS_PER_REQUEST)
+
+    def tearDown(self):
+        self.env.stop()
+        self.dir.cleanup()
+
+    def request(self):
+        (__import__("pathlib").Path(self.dir.name) / "vesper-agent-turn").write_text(uuid.uuid4().hex)
+
+    def test_third_tab_refused_then_new_request_resets(self):
+        self.request()
+        with mock.patch("vesper_linux.hands.apps.open_link", return_value="Opened it.") as opened:
+            self.assertFalse(self.s.call("open_link", {"url": "https://github.com/a"})["isError"])
+            self.assertFalse(self.s.call("open_link", {"url": "https://github.com/b"})["isError"])
+            third = self.s.call("open_link", {"url": "https://github.com/c"})
+            self.assertTrue(third["isError"])
+            self.assertIn("ctrl+l", third["content"][0]["text"])
+            self.assertEqual(opened.call_count, 2)
+            self.assertFalse(self.s.call("open_link", {"url": "settings:bluetooth"})["isError"])  # not a tab
+            self.request()
+            self.assertFalse(self.s.call("open_link", {"url": "https://github.com/d"})["isError"])
