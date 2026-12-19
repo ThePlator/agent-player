@@ -61,11 +61,11 @@ def _children(acc) -> list:
 def _text_of(acc, role: str) -> str:
     if role == "password text":
         return ""  # never read a password
-    t = _safe(acc.get_text_iface)
-    if t is None:
+    if _safe(acc.get_text_iface) is None:
         return ""
-    n = _safe(t.get_character_count, 0) or 0
-    return _clip(_safe(lambda: t.get_text(0, min(n, 200)), "") or "") if n else ""
+    # Through the interface class: on the object itself, get_text is Accessible's old, different method.
+    n = _safe(lambda: Atspi.Text.get_character_count(acc), 0) or 0
+    return _clip(_safe(lambda: Atspi.Text.get_text(acc, 0, min(n, 200)), "") or "") if n else ""
 
 
 def _app_name(acc) -> str:
@@ -77,6 +77,7 @@ class Hands:
     def __init__(self):
         self.handles: dict[int, object] = {}
         self.next_id = 1
+        self.limit = LIMIT
 
     # ---- apps and windows ----
     def _apps(self) -> list:
@@ -156,20 +157,25 @@ class Hands:
         title = _safe(window.get_name, "") or ""
         if safety.mentions_blocked_app(name) or safety.mentions_blocked_app(title):
             raise Failure(safety.REFUSAL)
+        return self.read_node(window, f"App: {name} — window “{_clip(title)}”", find)
+
+    def read_node(self, node, header: str, find: str | None = None, limit: int = LIMIT) -> str:
+        """An outline of node's controls and text; numbered handles reset on every read."""
         self.handles.clear()
         self.next_id = 1
-        lines = [f"App: {name} — window “{_clip(title)}”"]
+        self.limit = limit
+        lines = [header]
         needle = (find or "").lower().strip() or None
         visits = [0]
-        self._walk(window, 0, lines, visits, needle)
-        if len(lines) >= LIMIT:
+        self._walk(node, 0, lines, visits, needle)
+        if len(lines) >= self.limit:
             lines.append("… (cut; pass `find` to narrow it)")
         if len(lines) == 1:
             lines.append("(nothing readable: the app may not expose accessibility, or `find` matched nothing; try screenshot)")
         return "\n".join(lines)
 
     def _walk(self, acc, depth: int, lines: list[str], visits: list[int], needle: str | None) -> None:
-        if len(lines) >= LIMIT or visits[0] >= VISITS or depth > 40:
+        if len(lines) >= self.limit or visits[0] >= VISITS or depth > 40:
             return
         visits[0] += 1
         role = _safe(acc.get_role_name, "") or ""
@@ -226,7 +232,7 @@ class Hands:
         if actionable and role not in ("combo box", "menu item", "menu", "page tab", "list item", "tree item", "table row"):
             return  # a button's inner text is already on its line
         for k in kids:
-            if len(lines) >= LIMIT:
+            if len(lines) >= self.limit:
                 return
             self._walk(k, depth + (1 if shown else 0), lines, visits, needle)
 

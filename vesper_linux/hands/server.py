@@ -47,6 +47,16 @@ TOOLS = [
     _tool("open_link", "Open a web page in the default browser (always a NEW tab; at most 2 per request), a file path, a mailto: draft, or a Settings panel (settings:bluetooth, settings:display, settings:sound). Only to show the user something; to look things up use WebSearch, WebFetch or gh, which open no tabs.",
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
+    _tool("browser_tabs", "List the tabs in the user's Chrome windows: [n] title, (active) marks the one showing.", {}),
+    _tool("switch_tab", "Show a Chrome tab: by title words (\"Gmail\", \"pull request\") or [n] from browser_tabs. Brings Chrome to the front.",
+          {"target": _s("Tab title words or number.")}, ("target",)),
+    _tool("read_page", "Read the web page in Chrome's active tab as text, with [handles] for press (links, buttons), focus and set_value. "
+          "Much cheaper and more exact than a screenshot for any web page.",
+          {"find": _s("Only lines containing this text."), "tab": _s("Switch to this tab first (title words or number).")}),
+    _tool("browser_go", "Open a web address in the user's Chrome, in the current tab (default) or a new tab, through the address bar. "
+          "Prefer this to open_link once Chrome is open: it doesn't pile up tabs.",
+          {"url": _s("https://… address, or a search URL."), "new_tab": {"type": "boolean", "description": "Open in a new tab instead of the current one."}}, ("url",)),
+    _tool("close_tab", "Close a Chrome tab by title words or [n] from browser_tabs.", {"target": _s("Tab title words or number.")}, ("target",)),
     _tool("list_windows", "List every window, top first: [id] app — title, with which is in front and which are minimized or on another workspace.", {}),
     _tool("show_app", "Bring an app to the front: switch to its window if it's open, otherwise open it and bring its new window forward. "
           "The quickest way to answer \"open X\" / \"X dikhao\".", {"target": _s("App name or window title words, e.g. Chrome, Terminal, Calculator.")}, ("target",)),
@@ -96,8 +106,10 @@ class Server:
     def __init__(self):
         from .atspi import Hands
         from .input import Input
+        from .browser import Browser
         self.hands = Hands()
         self.input = Input(self.hands)
+        self.browser = Browser(self.hands)
         self.tabs = PerRequest(TABS_PER_REQUEST)
 
     def call(self, name: str, a: dict) -> dict:
@@ -139,6 +151,19 @@ class Server:
                 return text(out, not out.startswith("Opened"))
             if name == "running_apps":
                 return text(self.hands.running_apps())
+            if name == "browser_tabs":
+                return text(self.browser.tabs())
+            if name == "switch_tab":
+                return text(self.browser.switch_tab(str(a.get("target") or "")))
+            if name == "read_page":
+                return text(self.browser.read_page(a.get("find"), a.get("tab")))
+            if name == "close_tab":
+                return text(self.browser.close_tab(str(a.get("target") or "")))
+            if name == "browser_go":
+                new_tab = bool(a.get("new_tab"))
+                if new_tab and not self.tabs.take():
+                    return text(f"Not opened: that's more than {TABS_PER_REQUEST} new tabs for this request. Open it in the current tab (new_tab false).", True)
+                return text(self.browser.go(str(a.get("url") or ""), self.input, new_tab))
             if name == "list_windows":
                 from . import windows
                 out = windows.listing()
