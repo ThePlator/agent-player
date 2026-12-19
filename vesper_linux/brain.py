@@ -52,6 +52,7 @@ class Reply:
     ok: bool = True
     cost: float = 0.0
     watching: list | None = None  # the watched projects, when the server sent them
+    steps: list = field(default_factory=list)  # for action "computer": a simple action the fast path can do without the agent
 
 
 class Brain:
@@ -74,6 +75,7 @@ class Brain:
                       cost=float(ans.get("cost") or 0), watching=ans.get("watching") if isinstance(ans.get("watching"), list) else None)
         if reply.action == "computer":  # the app hands it to the computer agent and records the outcome
             reply.session_ids = []
+            reply.steps = [s for s in ans.get("steps") or [] if isinstance(s, dict) and s.get("tool") and s.get("arg")][:2]
             return reply
         self.history += [{"role": "user", "text": question}, {"role": "assistant", "text": reply.text}]
         self.history = self.history[-10:]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import socket
+import subprocess
 import threading
 import time
 
@@ -18,7 +19,9 @@ from PyQt6.QtWidgets import QApplication
 
 from . import approval, config
 from .agent import Cancelled, ComputerAgent, Unavailable
-from .brain import Brain, Reply, is_stop
+from . import reflex
+from .brain import Brain, Reply, is_stop, requests_app_control
+from .hands_client import HandsClient
 from .control import send_command, socket_path
 from .hear import HearError, Hearing
 from .server import AgentPlayer, ServerError
@@ -54,6 +57,8 @@ class Vesper(QObject):
         self.hearing = Hearing(self.keys, self.settings, on_level=self.level_changed.emit, on_partial=self.heard_partial.emit)
         self.speaker = Speaker(self.keys, self.settings)
         self.computer = ComputerAgent()
+        self.hands = HandsClient()  # the fast path's own line to the hands
+        self.browser = ""
         self.stop = threading.Event()
         self.listen_stop: threading.Event | None = None
         self.thinking = False
@@ -92,6 +97,7 @@ class Vesper(QObject):
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()
         threading.Thread(target=self.serve_commands, daemon=True).start()
+        threading.Thread(target=self.warm_up, daemon=True).start()
 
     # ---- windows ----
     def place_orb(self) -> None:
@@ -377,9 +383,14 @@ class Vesper(QObject):
 
         def work():
             try:
-                reply = self.brain.turn(text)
-                if reply.action == "computer":
-                    reply = self.on_computer(text, turn)
+                fast = None if is_stop(text) or requests_app_control(text) else reflex.match(text)
+                if fast:  # a short, common command: no model, about a second
+                    reply = self.run_fast(text, fast) or self.on_computer(text, turn)
+                else:
+                    reply = self.brain.turn(text)
+                    if reply.action == "computer":
+                        planned = reflex.from_router(reply.steps, self.browser) if reply.steps else None
+                        reply = (self.run_fast(text, planned) if planned else None) or self.on_computer(text, turn)
             except Exception as e:
                 reply = Reply(f"Something went wrong: {e}", ok=False)
             if reply is None or turn != self.turn:
@@ -389,6 +400,36 @@ class Vesper(QObject):
             self.state_changed.emit()
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- the fast path: simple commands straight through the hands ----
+    def warm_up(self) -> None:
+        """Start the hands and the computer agent in the background, so the first request doesn't wait for them."""
+        try:
+            out = subprocess.run(["xdg-settings", "get", "default-web-browser"], capture_output=True, text=True, timeout=3).stdout.strip()
+            self.browser = out.removesuffix(".desktop")
+        except (OSError, subprocess.SubprocessError):
+            pass
+        if ComputerAgent.available() is None:
+            try:
+                self.hands.warm()
+                self.computer.warm()
+            except Exception:  # warming is only a head start; a real request starts them again
+                pass
+
+    def run_fast(self, text: str, steps: list) -> Reply | None:
+        """Runs on a worker thread. A Reply when the steps did it; None to hand the request to the agent instead."""
+        self.stepped.emit(reflex.summary(steps))
+        out = ""
+        for tool, args in steps:
+            ok, out = self.hands.call(tool, args)
+            if not ok:
+                if "WhatsApp" in out or "Not done" in out or "Not pressed" in out:
+                    return Reply(out, ok=False)  # refused on purpose: don't let the agent try another way
+                return None
+        self.brain.remember(text, out or "Done.")
+        if steps[0][0] == "screenshot":
+            return Reply("Saved a screenshot in Pictures/Screenshots.", action="done")
+        return Reply("Done.", action="done")
 
     # ---- the computer agent ----
     def on_computer(self, text: str, turn: int) -> Reply | None:
@@ -594,6 +635,7 @@ class Vesper(QObject):
         self.stop.set()
         self.speaker.stop()
         self.computer.shutdown()
+        self.hands.close()
         if self.listen_stop:
             self.listen_stop.set()
         self.app.quit()

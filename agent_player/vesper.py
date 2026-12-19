@@ -44,7 +44,8 @@ Never offer to read or control WhatsApp or Telegram; those are off-limits."""
 
 COMPUTER = """
 - Anything to do on this computer or the web outside the agent sessions — open or use an app, a window, a setting, a file or a website, take a screenshot, type or draw something, look something up, or advice that needs a look at the screen ("chrome khol", "volume kam kar", "screenshot le", "settings me dark mode on kar", "excalidraw me diagram bana"): action=computer, session_ids empty, answer one short line like "On it." Vesper's computer agent does it.
-  Questions about or to the sessions in SESSIONS are never computer."""
+  Questions about or to the sessions in SESSIONS are never computer.
+  When it's ONE simple action, also fill steps so Vesper does it instantly without the agent: {"tool": "show_app", "arg": app name} to open or switch to an app; {"tool": "open_link", "arg": full https URL} to show a website or a search ("youtube pe lofi chala" -> https://www.youtube.com/results?search_query=lofi); {"tool": "press_keys", "arg": "volumeup" | "volumedown" | "mute" | "playpause" | "next" | "previous"}. Anything with several steps, typing, reading the screen or judgement: steps empty."""
 
 
 def _line(sm: dict, now: float) -> str:
@@ -87,6 +88,9 @@ def _schema(computer: bool, watch: bool = False) -> dict:
     if computer:
         schema["properties"]["action"]["enum"].append("computer")
         schema["properties"]["action"]["description"] += "; computer = hand it to Vesper's computer agent (an app, window, setting, file or website on this computer)"
+        schema["properties"]["steps"] = {"type": "array", "maxItems": 2, "description": "For action=computer: the steps when it's one simple action, else empty.",
+                                         "items": {"type": "object", "properties": {"tool": {"type": "string", "enum": ["show_app", "open_link", "press_keys"]},
+                                                                                    "arg": {"type": "string"}}, "required": ["tool", "arg"]}}
     if watch:
         schema["properties"]["action"]["enum"] += ["watch", "unwatch"]
         schema["properties"]["action"]["description"] += "; watch / unwatch = add or remove a project from the ones Vesper watches"

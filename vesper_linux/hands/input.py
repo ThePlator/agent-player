@@ -257,6 +257,37 @@ class Input:
         time.sleep(0.3)
         return f"{w.get('app') or 'The window'} — {w.get('title') or ''} is in front now."
 
+    def show_app(self, target: str) -> str:
+        """Bring an app's window to the front, opening the app first if it isn't open."""
+        from . import apps, windows
+        if safety.mentions_blocked_app(target):
+            raise InputError(safety.REFUSAL)
+        layout = windows.state()
+        if layout is not None:
+            allowed = [w for w in layout["windows"] if not w.get("skip_taskbar") and not windows.is_blocked(w)]
+            if windows.find(target, allowed):
+                return self.switch_window(target)
+        hit = apps.find_launcher(target)
+        if not hit:
+            raise InputError(f"No open window or installed app called “{target}”.")
+        name = hit[1]["name"]
+        out = apps.open_app(target)
+        if out == safety.REFUSAL:
+            raise InputError(out)
+        if layout is None:
+            return out
+        before = {w["id"] for w in layout["windows"]}
+        deadline = time.monotonic() + 8
+        while time.monotonic() < deadline:  # wait for its window, then bring it forward (Wayland opens it behind)
+            time.sleep(0.4)
+            now = windows.state() or {"windows": []}
+            fresh = [w for w in now["windows"] if w["id"] not in before and not windows.is_blocked(w)]
+            w = windows.find(name, fresh) or windows.find(target, fresh) or (fresh[-1] if len(fresh) == 1 else None)
+            if w:
+                windows.activate(w["id"])
+                return f"Opened {name}; it's in front now."
+        return f"Opened {name}, but its window hasn't appeared yet."
+
     def scroll(self, amount: int, x: float | None = None, y: float | None = None) -> str:
         self._guard("", "scroll")
         if x is not None and y is not None:

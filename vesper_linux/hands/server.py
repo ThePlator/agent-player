@@ -48,6 +48,8 @@ TOOLS = [
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
     _tool("list_windows", "List every window, top first: [id] app — title, with which is in front and which are minimized or on another workspace.", {}),
+    _tool("show_app", "Bring an app to the front: switch to its window if it's open, otherwise open it and bring its new window forward. "
+          "The quickest way to answer \"open X\" / \"X dikhao\".", {"target": _s("App name or window title words, e.g. Chrome, Terminal, Calculator.")}, ("target",)),
     _tool("switch_window", "Bring a window to the front (unminimizing it and switching workspace if needed): by app name (Chrome, Terminal), "
           "title words (\"Gmail\", \"agent-player\") or [id] from list_windows. Do this before typing into an app that isn't in front.",
           {"target": _s("App name, title words, or window id.")}, ("target",)),
@@ -141,6 +143,8 @@ class Server:
                 from . import windows
                 out = windows.listing()
                 return text(out if out is not None else windows.NOT_READY, out is None)
+            if name == "show_app":
+                return text(self.input.show_app(str(a.get("target") or "")))
             if name == "switch_window":
                 return text(self.input.switch_window(str(a.get("target") or "")))
             if name == "type_text":
