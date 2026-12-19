@@ -751,3 +751,31 @@ class BrowserControl(unittest.TestCase):
         from vesper_linux.hands.atspi import Failure
         with self.assertRaises(Failure):
             self.browser().switch_tab("whatsapp web")
+
+
+class Setup(unittest.TestCase):
+    """./vesper.sh setup: Chrome launchers get the accessibility flag, once, without breaking them."""
+
+    def test_flag_goes_after_the_chrome_command(self):
+        from vesper_linux.setup import FLAG, add_flag
+        text = ("[Desktop Entry]\nName=WhatsApp Web\nExec=/opt/google/chrome/google-chrome --profile-directory=Default --app-id=hnpf\n"
+                "[Desktop Action new-window]\nExec=/usr/bin/google-chrome-stable %U\nIcon=chrome\n")
+        out = add_flag(text)
+        self.assertIn(f"Exec=/opt/google/chrome/google-chrome {FLAG} --profile-directory=Default --app-id=hnpf", out)
+        self.assertIn(f"Exec=/usr/bin/google-chrome-stable {FLAG} %U", out)
+        self.assertEqual(add_flag(out), out)  # running setup again changes nothing
+        self.assertIn("Icon=chrome", out)
+
+    def test_launchers_found_and_fixed(self):
+        from vesper_linux import setup
+        with tempfile.TemporaryDirectory() as d:
+            apps = Path(d)
+            (apps / "chrome-abc-Default.desktop").write_text("[Desktop Entry]\nExec=/opt/google/chrome/google-chrome --app-id=abc\n")
+            with mock.patch.object(setup, "APPS", apps), mock.patch.object(setup, "_run", return_value=mock.Mock(stdout="")):
+                with mock.patch("vesper_linux.setup.Path.exists", return_value=False):
+                    self.assertEqual([p.name for p in setup.chrome_launchers()], ["chrome-abc-Default.desktop"])
+                ok, detail = setup._chrome()
+                self.assertFalse(ok)
+                with mock.patch("vesper_linux.setup.chrome_launchers", return_value=[apps / "chrome-abc-Default.desktop"]):
+                    setup._chrome_fix()
+                    self.assertTrue(setup._chrome()[0])
