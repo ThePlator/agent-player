@@ -680,3 +680,40 @@ class FastPath(unittest.TestCase):
         v.hands.call.return_value = (False, "WhatsApp aur Telegram main nahi kholta, wo aapko khud karna hoga.")
         refused = v.run_fast("whatsapp khol", [("show_app", {"target": "whatsapp"})])
         self.assertFalse(refused.ok)
+
+
+class TakeOver(unittest.TestCase):
+    """The user's own keyboard or mouse input stops the agent; Vesper's input doesn't."""
+
+    def test_whose_input(self):
+        from vesper_linux.takeover import user_input
+        now = 1000.0
+        self.assertFalse(user_input(5000, now, 0))  # nobody touched anything for 5 s
+        self.assertFalse(user_input(100, now, now - 0.2))  # that input was Vesper's own click
+        self.assertTrue(user_input(100, now, now - 5))  # input 0.1 s ago, Vesper's last was 5 s ago: the user
+        self.assertFalse(user_input(100, now, now - 0.85))  # too close to Vesper's own event to be sure
+
+    def test_continue_words(self):
+        from vesper_linux.takeover import CONTINUE
+        for text in ("continue", "Carry on.", "aage badho", "jari rakho", "आगे बढ़ो", "resume"):
+            self.assertTrue(CONTINUE.match(text), text)
+        for text in ("continue with the email to Nisha later", "chrome khol", "don't continue"):
+            self.assertFalse(CONTINUE.match(text), text)
+
+    @unittest.skipIf(__import__("importlib").util.find_spec("PyQt6") is None, "needs the app's venv")
+    def test_stop_explains_and_continue_resumes(self):
+        from vesper_linux.agent import Cancelled
+        from vesper_linux.app import Vesper
+        v = Vesper.__new__(Vesper)
+        v.computer, v.speaker, v.stepped, v.brain = mock.Mock(), mock.Mock(), mock.Mock(), mock.Mock()
+        v.computer.working = True
+        v.stop_reason, v.resume_ready, v.turn = None, False, 1
+        v.stop_work("You took over, so I stopped. Say “continue” when you want me to carry on.")
+        v.computer.stop.assert_called_once()
+        self.assertTrue(v.resume_ready)
+        v.computer.run.side_effect = Cancelled()
+        with mock.patch("vesper_linux.app.ComputerAgent.available", return_value=None):
+            reply = v.on_computer("type the report", 1)
+        self.assertIn("took over", reply.text)
+        self.assertEqual(reply.action, "done")  # shown, not spoken over the user
+        self.assertIsNone(v.stop_reason)

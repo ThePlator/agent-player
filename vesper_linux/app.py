@@ -19,7 +19,7 @@ from PyQt6.QtWidgets import QApplication
 
 from . import approval, config
 from .agent import Cancelled, ComputerAgent, Unavailable
-from . import reflex
+from . import activity, reflex, safety, takeover
 from .brain import Brain, Reply, is_stop, requests_app_control
 from .hands_client import HandsClient
 from .control import send_command, socket_path
@@ -93,6 +93,14 @@ class Vesper(QObject):
         self.approval_requested.connect(self.on_approval)
         self.stepped.connect(self.on_step)
         self.watching_arrived.connect(self.on_watching)
+        self.stop_reason: str | None = None  # why the agent was stopped, shown instead of a silent stop
+        self.resume_ready = False  # after a stop, "continue" goes straight back to the agent
+        self.work_since = 0.0
+        self.take_over_streak = 0
+        self.take_over_ticks = 0
+        self.guard = QTimer(self, interval=250)
+        self.guard.timeout.connect(self.watch_take_over)
+        self._idle = self._windows = None
 
         self.orb.show()
         threading.Thread(target=self.watch, daemon=True).start()
@@ -115,7 +123,11 @@ class Vesper(QObject):
         self._save_orb.start()
 
     def show_state(self) -> None:
-        self.orb.set_state("listening" if self.listen_stop else "thinking" if self.thinking else "speaking" if self.speaking else "idle")
+        state = ("waiting" if self.approval else "listening" if self.listen_stop else "working" if self.computer.working
+                 else "thinking" if self.thinking else "speaking" if self.speaking else "idle")
+        self.orb.set_state(state)
+        self.orb.setToolTip({"waiting": "Waiting for you to approve", "listening": "Listening", "working": "Working on your computer",
+                             "thinking": "Thinking", "speaking": "Speaking"}.get(state, "Vesper"))
 
     # ---- the server's live sessions ----
     def watch(self) -> None:
@@ -366,6 +378,9 @@ class Vesper(QObject):
         self.ask(text)
 
     def ask(self, text: str) -> None:
+        if not self.thinking and self.resume_ready and takeover.CONTINUE.match(text.strip()):
+            return self.resume(text)
+        self.resume_ready = False
         if self.thinking:
             if self.computer.working:  # while it works: "ruk" stops it, anything else steers it
                 if is_stop(text):
@@ -400,6 +415,48 @@ class Vesper(QObject):
             self.state_changed.emit()
 
         threading.Thread(target=work, daemon=True).start()
+
+    # ---- staying in control: Stop, taking over, WhatsApp coming to the front ----
+    def stop_work(self, reason: str = "Stopped. Say “continue” to carry on.") -> None:
+        """Stop the computer agent now; the card says why, and "continue" resumes."""
+        if self.computer.working:
+            self.stop_reason = reason
+            self.resume_ready = True
+            self.computer.stop()
+        self.speaker.stop()
+
+    def watch_take_over(self) -> None:
+        """Every quarter second while the agent works: did the user take the keyboard or mouse, or did WhatsApp come up?"""
+        if not self.computer.working:
+            self.guard.stop()
+            return
+        self.show_state()
+        if self.approval or self.listen_stop or time.monotonic() - self.work_since < takeover.GRACE:
+            self.take_over_streak = 0  # reaching for Approve, or pressing talk to steer, isn't taking over
+            return
+        from PyQt6.QtDBus import QDBusConnection, QDBusInterface
+        if self._idle is None:
+            bus = QDBusConnection.sessionBus()
+            self._idle = QDBusInterface("org.gnome.Mutter.IdleMonitor", "/org/gnome/Mutter/IdleMonitor/Core", "org.gnome.Mutter.IdleMonitor", bus)
+            self._windows = QDBusInterface("org.agentplayer.VesperWindows", "/org/agentplayer/VesperWindows", "org.agentplayer.VesperWindows", bus)
+        args = self._idle.call("GetIdletime").arguments()
+        if args and takeover.user_input(float(args[0]), time.time(), activity.last()):
+            self.take_over_streak += 1
+        else:
+            self.take_over_streak = 0
+        if self.take_over_streak >= takeover.STREAK:
+            self.take_over_streak = 0
+            self.stop_work("You took over, so I stopped. Say “continue” when you want me to carry on.")
+            return
+        self.take_over_ticks += 1
+        if self.take_over_ticks % 4 == 0:  # once a second: WhatsApp or Telegram in front stops the work
+            listed = self._windows.call("List").arguments()
+            try:
+                front = next((w for w in json.loads(listed[0])["windows"] if w.get("focused")), None) if listed else None
+            except (ValueError, KeyError, TypeError):
+                front = None
+            if front and any(safety.mentions_blocked_app(str(front.get(k) or "")) for k in ("title", "app", "app_id")):
+                self.stop_work("WhatsApp or Telegram came to the front, so I stopped; I never work in them. Switch away and say “continue”.")
 
     # ---- the fast path: simple commands straight through the hands ----
     def warm_up(self) -> None:
@@ -441,7 +498,10 @@ class Vesper(QObject):
         try:
             out = self.computer.run(text, step=self.stepped.emit)
         except Cancelled:
-            return Reply("", action="stop") if turn == self.turn else None
+            reason, self.stop_reason = self.stop_reason, None
+            if turn != self.turn:
+                return None
+            return Reply(reason, action="done") if reason else Reply("", action="stop")
         except Unavailable as e:
             return Reply(str(e), ok=False)
         self.brain.remember(text, out)
@@ -450,6 +510,30 @@ class Vesper(QObject):
         if out in ("DONE", ""):
             return Reply("Done.", action="done")
         return Reply(out)
+
+    def resume(self, text: str) -> None:
+        """"continue" after a stop: straight back to the agent, which still has the conversation."""
+        self.resume_ready = False
+        self.turn += 1
+        turn = self.turn
+        card = Card("answer", "working…", key="turn")
+        card.add_line(f"You: {text}", "you")
+        self.cards.add(card)
+        self.thinking = True
+        self.show_state()
+
+        def work():
+            try:
+                reply = self.on_computer("Continue where you stopped: the user is done and hands the screen back to you.", turn)
+            except Exception as e:
+                reply = Reply(f"Something went wrong: {e}", ok=False)
+            if reply is None or turn != self.turn:
+                return
+            self.thinking = False
+            self.replied.emit(reply, str(turn))
+            self.state_changed.emit()
+
+        threading.Thread(target=work, daemon=True).start()
 
     def steer(self, text: str) -> None:
         self.turn += 1
@@ -475,6 +559,13 @@ class Vesper(QObject):
         card = self.cards.find("turn")
         if card:
             card.where.setText(text[:60])
+            if text == "working…":  # the agent started: a Stop button, and the take-over watch
+                card.set_buttons([("Stop", lambda: self.stop_work(), False)])
+        if text == "working…":
+            self.work_since = time.monotonic()
+            self.take_over_streak = 0
+            self.guard.start()
+        self.show_state()
 
     def on_reply(self, reply: Reply, turn: str) -> None:
         card = self.cards.find("turn")
@@ -613,7 +704,7 @@ class Vesper(QObject):
             if self.listen_stop:
                 self.listen_stop.set()
             self.speaker.stop()
-            self.computer.stop()
+            self.stop_work()
             self.conversation += 1
         elif cmd == "ask" and arg:
             self.ask(arg)

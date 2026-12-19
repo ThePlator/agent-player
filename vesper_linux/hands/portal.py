@@ -111,6 +111,8 @@ class Portal:
         return result["results"]
 
     def _direct(self, method: str, args: GLib.Variant) -> None:
+        from ..activity import mark
+        mark()  # Vesper's own input: not the user taking over
         try:
             self.bus.call_sync(BUS_NAME, PATH, "org.freedesktop.portal.RemoteDesktop", method, args,
                                None, Gio.DBusCallFlags.NONE, 5000, None)

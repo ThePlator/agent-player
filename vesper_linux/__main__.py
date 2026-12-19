@@ -8,7 +8,7 @@
   waiting    show every agent that is waiting for you
   quit       quit Vesper
   check      show what works on this laptop: server, keys, microphone, speech, desktop
-  shortcut   add Ctrl+Alt+Space → talk (GNOME; prints the steps for other desktops)
+  shortcut   add Ctrl+Alt+Space → talk and Ctrl+Alt+Esc → stop (GNOME; prints the steps for other desktops)
   install    add Vesper to your app menu (--autostart also starts it when you log in) and install the
              Vesper Windows GNOME extension (switching windows on Wayland; active after the next login)
   hands      the computer agent's tool server (MCP on stdio; run with /usr/bin/python3 for AT-SPI)
@@ -83,19 +83,24 @@ def shortcut() -> int:
             print("gsettings not found.")
             return 1
         base = "org.gnome.settings-daemon.plugins.media-keys"
-        path = "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/vesper-talk/"
         raw = subprocess.run(["gsettings", "get", base, "custom-keybindings"], capture_output=True, text=True).stdout.strip()
         current = ast.literal_eval(raw.removeprefix("@as ")) if raw else []
-        if path not in current:
-            subprocess.run(["gsettings", "set", base, "custom-keybindings", str([*current, path])], check=True)
-        schema = f"{base}.custom-keybinding:{path}"
-        for key, value in (("name", "Vesper: talk"), ("command", command), ("binding", "<Control><Alt>space")):
-            subprocess.run(["gsettings", "set", schema, key, value], check=True)
-        print("Done: Ctrl+Alt+Space now talks to Vesper. Change it in Settings → Keyboard → Custom Shortcuts.")
+        bindings = (("vesper-talk", "Vesper: talk", command, "<Control><Alt>space"),
+                    ("vesper-stop", "Vesper: stop", f"{SCRIPT} stop", "<Control><Alt>Escape"))
+        paths = [f"/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/{slug}/" for slug, *_ in bindings]
+        if any(p not in current for p in paths):
+            subprocess.run(["gsettings", "set", base, "custom-keybindings", str([*current, *[p for p in paths if p not in current]])], check=True)
+        for path, (_, name, cmd, keys) in zip(paths, bindings):
+            schema = f"{base}.custom-keybinding:{path}"
+            for key, value in (("name", name), ("command", cmd), ("binding", keys)):
+                subprocess.run(["gsettings", "set", schema, key, value], check=True)
+        print("Done: Ctrl+Alt+Space talks to Vesper, Ctrl+Alt+Esc stops whatever it's doing. "
+              "Change them in Settings → Keyboard → Custom Shortcuts.")
         return 0
     print("Add a custom keyboard shortcut in your desktop's settings:")
     print(f"  command:  {command}")
     print("  keys:     Ctrl+Alt+Space (or any you like)")
+    print(f"And one to stop Vesper: command {SCRIPT} stop, keys Ctrl+Alt+Esc.")
     print("KDE: System Settings → Shortcuts → Add New → Command or Script.")
     return 0
 
