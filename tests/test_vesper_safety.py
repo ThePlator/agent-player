@@ -170,7 +170,8 @@ class HandsServer(unittest.TestCase):
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
         self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
                                  "type_text", "press_keys", "click", "scroll", "screenshot", "drag", "paste_text", "draw_diagram",
-                                 "list_windows", "switch_window", "show_app"})
+                                 "list_windows", "switch_window", "show_app",
+                                 "browser_tabs", "switch_tab", "read_page", "browser_go", "close_tab"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -717,3 +718,36 @@ class TakeOver(unittest.TestCase):
         self.assertIn("took over", reply.text)
         self.assertEqual(reply.action, "done")  # shown, not spoken over the user
         self.assertIsNone(v.stop_reason)
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class BrowserControl(unittest.TestCase):
+    """Vesper in the user's own Chrome: never WhatsApp or Telegram, only web pages, the address bar like a person."""
+
+    def browser(self):
+        from vesper_linux.hands.browser import Browser
+        b = Browser(mock.Mock())
+        b._frames = mock.Mock(return_value=[(mock.Mock(), mock.Mock())])
+        b._raise = mock.Mock()
+        return b
+
+    def test_go_types_into_the_address_bar(self):
+        b, keys = self.browser(), mock.Mock()
+        b.go("github.com/ThePlator", keys)
+        self.assertEqual([c.args[0] for c in keys.press_keys.call_args_list], ["ctrl+l", "return"])
+        keys.paste_text.assert_called_once_with("https://github.com/ThePlator", app="Google Chrome")
+        b.go("https://example.com", keys2 := mock.Mock(), new_tab=True)
+        self.assertEqual(keys2.press_keys.call_args_list[0].args[0], "ctrl+t")
+
+    def test_go_refuses_blocked_and_non_web(self):
+        from vesper_linux.hands.atspi import Failure
+        b, keys = self.browser(), mock.Mock()
+        for url in ("https://web.whatsapp.com", "t.me/somebody", "file:///etc/passwd", "javascript:alert(1)"):
+            with self.assertRaises(Failure, msg=url):
+                b.go(url, keys)
+        keys.press_keys.assert_not_called()
+
+    def test_switch_tab_refuses_whatsapp_by_name(self):
+        from vesper_linux.hands.atspi import Failure
+        with self.assertRaises(Failure):
+            self.browser().switch_tab("whatsapp web")
