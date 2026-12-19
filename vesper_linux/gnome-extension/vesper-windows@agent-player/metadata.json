@@ -1,0 +1,7 @@
+{
+  "uuid": "vesper-windows@agent-player",
+  "name": "Vesper Windows",
+  "description": "Lets Vesper (Agent Player's voice companion) list your windows and bring one to the front, over D-Bus. It reads window titles and positions only; it can't close or change windows.",
+  "shell-version": ["45", "46", "47", "48", "49", "50"],
+  "url": "https://github.com/ThePlator/agent-player"
+}

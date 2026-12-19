@@ -14,6 +14,7 @@ import tempfile
 import threading
 import unittest
 import uuid
+from pathlib import Path
 from unittest import mock
 
 from vesper_linux import approval, guard, safety
@@ -168,7 +169,8 @@ class HandsServer(unittest.TestCase):
         self.assertIsNone(self.s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
         self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
-                                 "type_text", "press_keys", "click", "scroll", "screenshot", "drag", "paste_text", "draw_diagram"})
+                                 "type_text", "press_keys", "click", "scroll", "screenshot", "drag", "paste_text", "draw_diagram",
+                                 "list_windows", "switch_window"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -371,7 +373,7 @@ class KeysAndScreens(unittest.TestCase):
     def test_no_screenshot_while_whatsapp_is_open(self):
         from vesper_linux.hands.input import InputError
         i = self.fake_input(["ptyxis", "Terminal"], ["Google Chrome — web.whatsapp.com - Sameer", "ptyxis — Terminal"])
-        with self.assertRaises(InputError):
+        with mock.patch("vesper_linux.hands.windows.state", return_value=None), self.assertRaises(InputError):  # no extension
             i.screenshot()
         i._portal.screenshot.assert_not_called()
 
@@ -555,3 +557,78 @@ class PermissionIdentity(unittest.TestCase):
         self.assertEqual(app_id("0::/user.slice/user@1000.service/app.slice/app-flatpak-org.example.App-99.scope\n"), "org.example.App")
         self.assertNotEqual(token_file(""), token_file("com.anthropic.Claude"))
         self.assertEqual(token_file("").name, "remote-desktop-token")  # Vesper from a terminal keeps the existing file
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class Windows(unittest.TestCase):
+    """Switching windows through the Vesper Windows extension, never to WhatsApp or Telegram."""
+
+    LAYOUT = {"monitors": [{"x": 0, "y": 0, "width": 1536, "height": 864, "scale": 1.25}], "windows": [
+        {"id": 1, "app": "Google Chrome", "title": "web.whatsapp.com - Sameer", "app_id": "chrome-hnpf-Default.desktop",
+         "x": 100, "y": 100, "width": 400, "height": 300, "focused": False, "minimized": False, "on_active_workspace": True},
+        {"id": 2, "app": "Terminal", "title": "agent-player", "app_id": "org.gnome.Ptyxis.desktop", "x": 0, "y": 0, "width": 800,
+         "height": 600, "focused": False, "minimized": False, "on_active_workspace": True},
+        {"id": 3, "app": "Google Chrome", "title": "Gmail - Google Chrome", "app_id": "google-chrome.desktop", "x": 0, "y": 0,
+         "width": 1536, "height": 864, "focused": True, "minimized": False, "on_active_workspace": True}]}
+
+    def test_find_and_listing(self):
+        from vesper_linux.hands import windows
+        self.assertEqual(windows.find("chrome", self.LAYOUT["windows"])["id"], 3)  # topmost Chrome window
+        self.assertEqual(windows.find("agent player", self.LAYOUT["windows"])["id"], 2)  # spoken words, split differently
+        self.assertEqual(windows.find("agent-player", self.LAYOUT["windows"])["id"], 2)
+        self.assertEqual(windows.find("2", self.LAYOUT["windows"])["id"], 2)
+        with mock.patch.object(windows, "state", return_value=self.LAYOUT):
+            text = windows.listing()
+        self.assertNotIn("whatsapp", text.lower())
+        self.assertTrue(text.startswith("[3] Google Chrome — Gmail"))
+
+    def test_switch_never_to_whatsapp(self):
+        from vesper_linux.hands.input import Input, InputError
+        i = Input(mock.Mock())
+        with mock.patch("vesper_linux.hands.windows.state", return_value=self.LAYOUT), \
+                mock.patch("vesper_linux.hands.windows.activate", return_value=True) as act:
+            with self.assertRaises(InputError):
+                i.switch_window("WhatsApp")
+            with self.assertRaises(InputError):
+                i.switch_window("web.whatsapp.com")
+            act.assert_not_called()
+            i.switch_window("terminal")
+            act.assert_called_once_with(2)
+
+    def test_switch_without_extension_explains(self):
+        from vesper_linux.hands.input import Input, InputError
+        with mock.patch("vesper_linux.hands.windows.state", return_value=None), self.assertRaises(InputError) as e:
+            Input(mock.Mock()).switch_window("chrome")
+        self.assertIn("log", str(e.exception))
+
+    def test_screenshot_blacks_out_whatsapp(self):
+        from PIL import Image
+        from vesper_linux.hands.input import Input
+        d = tempfile.mkdtemp()
+        path = Path(d) / "s.png"
+        Image.new("RGB", (1920, 1080), "white").save(path)
+        hands = mock.Mock()
+        hands.open_window_names.return_value = ["Google Chrome — web.whatsapp.com - Sameer"]
+        i = Input(hands)
+        i._portal = mock.Mock()
+        i._portal.screenshot.return_value = path
+        with mock.patch("vesper_linux.hands.windows.state", return_value=self.LAYOUT):
+            image, note = i.screenshot()
+        img = Image.open(io.BytesIO(base64.b64decode(image)))
+        k = 1024 / 1536  # the WhatsApp window (100..500, 100..400 logical) is black; the rest isn't
+        self.assertLess(sum(img.getpixel((int(300 * k), int(250 * k)))), 30)
+        self.assertGreater(sum(img.getpixel((int(900 * k), int(600 * k)))), 700)
+        self.assertIn("blacked out", note)
+
+
+@unittest.skipIf(__import__("importlib").util.find_spec("fastapi") is None, "needs the server's venv")
+class TakeMeBack(unittest.TestCase):
+    def test_front_window_from_the_extension(self):
+        from agent_player import app as server
+        layout = json.dumps({"windows": [{"id": 7, "app": "Terminal", "title": "agent-player", "app_id": "org.gnome.Ptyxis.desktop", "focused": True}]})
+        done = mock.Mock(returncode=0, stdout=repr((layout,)))
+        with mock.patch("subprocess.run", return_value=done):
+            front = server._front_window_linux()
+        self.assertEqual((front["shell_id"], front["name"]), (7, "agent-player"))
+        self.assertFalse(server._blocked_app(front))
+        self.assertTrue(server._blocked_app(dict(front, name="WhatsApp", app="WhatsApp Web")))

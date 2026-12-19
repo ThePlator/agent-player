@@ -119,7 +119,7 @@ class Input:
             return
         shown = " — ".join(t for t in front if t) or "no window Vesper can see"
         raise InputError(f"Nothing typed: “{app}” isn't the front window ({shown} is), so the keys would have gone there. "
-                         f"Bring {app} forward first: take a screenshot and click its window or its icon in the dock, then try again.")
+                         f"Bring {app} forward first with switch_window (or, without it, click its window or dock icon in a screenshot), then try again.")
 
     def _guard(self, reason: str, what: str) -> None:
         if self._front_is_blocked():
@@ -240,6 +240,23 @@ class Input:
         return (f"Pasted a diagram: {n_boxes} boxes, {n_arrows} arrows. Take one screenshot to check it; "
                 "move things with drag, or paste again to replace (select all with ctrl+a and delete first).")
 
+    def switch_window(self, target: str) -> str:
+        """Bring a window to the front by app name, title words or id from list_windows."""
+        from . import windows
+        if safety.mentions_blocked_app(target):
+            raise InputError(safety.REFUSAL)
+        layout = windows.state()
+        if layout is None:
+            raise InputError(windows.NOT_READY)
+        allowed = [w for w in layout["windows"] if not w.get("skip_taskbar") and not windows.is_blocked(w)]
+        w = windows.find(target, allowed)
+        if not w:
+            raise InputError(f"No window matches “{target}”. list_windows shows them; open_app starts an app that isn't open.")
+        if not windows.activate(w["id"]):
+            raise InputError("GNOME didn't bring that window forward. Try list_windows again.")
+        time.sleep(0.3)
+        return f"{w.get('app') or 'The window'} — {w.get('title') or ''} is in front now."
+
     def scroll(self, amount: int, x: float | None = None, y: float | None = None) -> str:
         self._guard("", "scroll")
         if x is not None and y is not None:
@@ -267,9 +284,12 @@ class Input:
                 raise InputError("region is [x, y, width, height].") from None
             if rw <= 0 or rh <= 0:
                 raise InputError("region needs a positive width and height.")
-        if any(safety.mentions_blocked_app(t) for t in self.hands.open_window_names()):
+        from . import windows
+        layout = windows.state()  # with the Shell extension: where each window is, so blocked ones can be blacked out
+        if layout is None and any(safety.mentions_blocked_app(t) for t in self.hands.open_window_names()):
             raise InputError("A WhatsApp or Telegram window is open, and Vesper never looks at those. "
                              "Ask the user to minimize it, then take the screenshot again.")
+        hide = [w for w in (layout or {}).get("windows", []) if windows.is_blocked(w) and windows.visible(w)]
         self._count_shot()
         from PIL import Image
 
@@ -279,6 +299,15 @@ class Input:
             with Image.open(path) as img:
                 img = img.convert("RGB")
                 full = img.size
+                if hide:  # WhatsApp and Telegram windows become black boxes before anything else sees the image
+                    from PIL import ImageDraw
+                    mons = layout.get("monitors") or [{"x": 0, "y": 0, "width": full[0], "height": full[1]}]
+                    logical_w = max(m["x"] + m["width"] for m in mons)
+                    logical_h = max(m["y"] + m["height"] for m in mons)
+                    kx, ky = full[0] / logical_w, full[1] / logical_h
+                    draw = ImageDraw.Draw(img)
+                    for w in hide:
+                        draw.rectangle([w["x"] * kx - 2, w["y"] * ky - 2, (w["x"] + w["width"]) * kx + 2, (w["y"] + w["height"]) * ky + 2], fill="black")
                 if region is not None:  # crop from the full-detail screen; clicks keep the overview's coordinates
                     k = full[0] / self.shot_size[0]
                     box = (max(0, round(rx * k)), max(0, round(ry * k)), min(full[0], round((rx + rw) * k)), min(full[1], round((ry + rh) * k)))
@@ -313,6 +342,8 @@ class Input:
             note = (f"Screenshot {size[0]}×{size[1]} (screen {full[0]}×{full[1]}). click and scroll take x, y in this image's "
                     "coordinates. For small text, zoom with region=[x, y, width, height] instead of guessing.")
         note += f" {left} screenshot{'s' if left != 1 else ''} left for this request."
+        if hide:
+            note += " WhatsApp/Telegram windows are blacked out; never try to look at them."
         if kept:
             note += f" Saved for the user as {kept.name} in Pictures/Screenshots."
         return base64.b64encode(buf.getvalue()).decode(), note
