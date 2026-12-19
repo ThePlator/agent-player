@@ -361,7 +361,8 @@ class KeysAndScreens(unittest.TestCase):
     def test_never_types_or_clicks_into_whatsapp(self):
         from vesper_linux.hands.input import InputError
         i = self.fake_input(["Google Chrome", "(3) WhatsApp"], [])
-        for act in (lambda: i.type_text("hi"), lambda: i.press_keys("return"), lambda: i.click(10, 10), lambda: i.scroll(3)):
+        for act in (lambda: i.type_text("hi", app="Google Chrome"), lambda: i.press_keys("return", app="Google Chrome"),
+                    lambda: i.click(10, 10), lambda: i.scroll(3)):
             with self.assertRaises(InputError):
                 act()
         i._portal.key.assert_not_called()
@@ -379,7 +380,7 @@ class KeysAndScreens(unittest.TestCase):
         i = self.fake_input(["Google Chrome", "Gmail"], [])
         with mock.patch.object(approval, "request", return_value=(False, "The user said no.")) as ask:
             with self.assertRaises(InputError):
-                i.press_keys("ctrl+return", reason="Send the email to Nisha")
+                i.press_keys("ctrl+return", reason="Send the email to Nisha", app="Gmail")
         ask.assert_called_once_with("Send the email to Nisha")
         i._portal.key.assert_not_called()
 
@@ -441,3 +442,40 @@ class ScreenshotBudget(unittest.TestCase):
         from PIL import Image
         self.assertEqual(Image.open(io.BytesIO(base64.b64decode(image))).size, (480, 270))  # full detail, not upscaled
         self.assertIn("(512 + a×0.533, 288 + b×0.533)", note)
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class TypingTarget(unittest.TestCase):
+    """Keys go to the front window: nothing is typed unless it's the app the agent means."""
+
+    def fake(self, front):
+        from vesper_linux.hands.input import Input
+        hands = mock.Mock()
+        hands.front_names.return_value = front
+        i = Input(hands)
+        i._portal = mock.Mock()
+        return i
+
+    def test_wrong_window_gets_nothing(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake(["claude-desktop", "Claude"])  # Chrome opened behind it
+        with self.assertRaises(InputError) as e:
+            i.type_text("Eleven Labs", app="Google Chrome")
+        self.assertIn("isn't the front window", str(e.exception))
+        with self.assertRaises(InputError):
+            i.press_keys("ctrl+t", app="Chrome")
+        with self.assertRaises(InputError):
+            i.type_text("hi")  # no target named: refused too
+        i._portal.key.assert_not_called()
+
+    def test_right_window_types(self):
+        i = self.fake(["Google Chrome", "YouTube - Google Chrome - Sameer"])
+        i.type_text("hi", app="chrome")
+        i.press_keys("ctrl+l", app="YouTube")
+        self.assertTrue(i._portal.key.called)
+
+    def test_desktop_keys_need_no_target(self):
+        i = self.fake(["claude-desktop", "Claude"])
+        i.press_keys("volumeup")
+        i.press_keys("alt+tab")
+        self.assertTrue(i._portal.key.called)

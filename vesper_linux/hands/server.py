@@ -45,10 +45,14 @@ TOOLS = [
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
     _tool("type_text", "Type text into whatever has keyboard focus (click or focus the field first). Works in any app, Chrome included.",
-          {"text": _s("Text to type. \\n presses Return.")}, ("text",)),
+          {"text": _s("Text to type. \\n presses Return."),
+           "app": _s("The app or window you're typing into, as running_apps names it (e.g. Google Chrome, Calculator). "
+                     "If it isn't the front window, nothing is typed.")}, ("text", "app")),
     _tool("press_keys", "Press a key or shortcut in the front app, e.g. return, esc, tab, ctrl+t, ctrl+l, alt+tab, ctrl+shift+n, down, f5, super, volumeup. "
           "If the key sends, posts, buys or deletes something (Return in a message box, ctrl+enter to send), give `reason`: the user is asked first.",
-          {"keys": _s("Keys joined with +."), "reason": _s("Only when the key sends, posts, buys or deletes: what will happen, in words the user will hear.")}, ("keys",)),
+          {"keys": _s("Keys joined with +."), "reason": _s("Only when the key sends, posts, buys or deletes: what will happen, in words the user will hear."),
+           "app": _s("The app or window the keys are for (e.g. Google Chrome). If it isn't the front window, nothing is pressed. "
+                     "Not needed for desktop keys: super, alt+tab, volume, brightness, media keys.")}, ("keys",)),
     _tool("click", "Click at a point from the latest screenshot (x, y in that image's pixels). "
           "If the click sends, posts, buys or deletes something, give `reason`: the user is asked first.",
           {"x": {"type": "number", "description": "X in the screenshot."}, "y": {"type": "number", "description": "Y in the screenshot."},
@@ -107,9 +111,9 @@ class Server:
             if name == "running_apps":
                 return text(self.hands.running_apps())
             if name == "type_text":
-                return text(self.input.type_text(str(a.get("text") or "")))
+                return text(self.input.type_text(str(a.get("text") or ""), str(a.get("app") or "")))
             if name == "press_keys":
-                return text(self.input.press_keys(str(a.get("keys") or ""), str(a.get("reason") or "")))
+                return text(self.input.press_keys(str(a.get("keys") or ""), str(a.get("reason") or ""), str(a.get("app") or "")))
             if name == "click":
                 x, y = num("x"), num("y")
                 if x is None or y is None:
