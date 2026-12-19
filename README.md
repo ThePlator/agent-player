@@ -37,6 +37,7 @@ Coming next: the native **Vesper Mac app** (Swift), modelled on OpenAI's Skydive
 sudo apt install libportaudio2 libxcb-cursor0 espeak-ng xdotool libnotify-bin
 ./run.sh            # in one terminal
 ./vesper.sh         # in another: an orb appears in the bottom-right corner
+./vesper.sh setup   # everything Vesper needs, step by step: asks before each change, prints what needs sudo or you
 ./vesper.sh check   # what works on this laptop: server, keys, microphone, speech, desktop
 ./vesper.sh shortcut  # GNOME: Ctrl+Alt+Space talks to Vesper (other desktops: it prints the steps)
 ./vesper.sh install --autostart  # app menu entry, and start at login

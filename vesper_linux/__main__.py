@@ -7,7 +7,8 @@
   stop       stop listening or speaking
   waiting    show every agent that is waiting for you
   quit       quit Vesper
-  check      show what works on this laptop: server, keys, microphone, speech, desktop
+  setup      set up everything Vesper needs, step by step (asks before each change; --yes to accept all)
+  check      show what works on this laptop: server, keys, microphone, speech, desktop, and the setup steps
   shortcut   add Ctrl+Alt+Space → talk and Ctrl+Alt+Esc → stop (GNOME; prints the steps for other desktops)
   install    add Vesper to your app menu (--autostart also starts it when you log in) and install the
              Vesper Windows GNOME extension (switching windows on Wayland; active after the next login)
@@ -67,10 +68,11 @@ def check() -> int:
     print(f"{ok(bool(shutil.which('xdotool')))} Take me back: {'xdotool found' if shutil.which('xdotool') else 'sudo apt install xdotool (X11 windows only)'}")
     hands = subprocess.run(["/usr/bin/python3", "-c", "import gi; gi.require_version('Atspi', '2.0')"], capture_output=True).returncode == 0
     print(f"{ok(hands)} computer hands (AT-SPI): {'ready' if hands else 'sudo apt install python3-gi gir1.2-atspi-2.0'}")
-    ext = extension_state()
-    print(f"{ok(ext == 'running')} switching windows: " + {"running": "Vesper Windows extension running",
-          "installed": "extension installed; log out and back in once to start it",
-          "missing": "./vesper.sh install adds the Vesper Windows GNOME extension"}[ext])
+    from .setup import report
+    print("\nSetup (./vesper.sh setup fixes these):")
+    for step, done, detail in report():
+        print(f"{ok(done)} {step.title}: {detail}")
+    print()
     print(f"{ok(bool(shutil.which('notify-send')))} notifications: {'notify-send found' if shutil.which('notify-send') else 'sudo apt install libnotify-bin'}")
     return 0
 
@@ -149,7 +151,7 @@ def install_extension() -> None:
               "(GNOME on Wayland loads new extensions only at login).")
 
 
-def install(autostart: bool) -> int:
+def menu_entry(autostart: bool) -> None:
     entry = f"""[Desktop Entry]
 Type=Application
 Name=Vesper
@@ -164,12 +166,16 @@ StartupWMClass=vesper
     apps.mkdir(parents=True, exist_ok=True)
     (apps / "vesper.desktop").write_text(entry)
     print(f"Added Vesper to your app menu ({apps / 'vesper.desktop'}).")
-    install_extension()
     if autostart:
         auto = config.Path(os.environ.get("XDG_CONFIG_HOME") or config.Path.home() / ".config") / "autostart"
         auto.mkdir(parents=True, exist_ok=True)
         (auto / "vesper.desktop").write_text(entry)
         print(f"Vesper will start when you log in ({auto / 'vesper.desktop'}).")
+
+
+def install(autostart: bool) -> int:
+    menu_entry(autostart)
+    install_extension()
     return 0
 
 
@@ -180,6 +186,9 @@ def main(argv: list[str]) -> int:
         return 0
     if cmd == "check":
         return check()
+    if cmd == "setup":
+        from .setup import run as setup
+        return setup(yes="--yes" in argv or "-y" in argv)
     if cmd == "shortcut":
         return shortcut()
     if cmd == "install":
