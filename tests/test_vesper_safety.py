@@ -5,12 +5,15 @@ Run: python3 -m unittest discover tests
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import socket
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest import mock
 
 from vesper_linux import approval, guard, safety
@@ -379,3 +382,62 @@ class KeysAndScreens(unittest.TestCase):
                 i.press_keys("ctrl+return", reason="Send the email to Nisha")
         ask.assert_called_once_with("Send the email to Nisha")
         i._portal.key.assert_not_called()
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class ScreenshotBudget(unittest.TestCase):
+    """Screenshots fill the agent's memory: small by default, zoom for detail, at most 6 per request."""
+
+    def setUp(self):
+        from PIL import Image
+        self.dir = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name})
+        self.env.start()
+        from vesper_linux.hands.input import Input
+        hands = mock.Mock()
+        hands.open_window_names.return_value = ["ptyxis — Terminal"]
+        self.input = Input(hands)
+        self.input._portal = mock.Mock()
+
+        def shot():
+            path = __import__("pathlib").Path(self.dir.name) / f"s{uuid.uuid4().hex}.png"
+            Image.new("RGB", (1920, 1080), "white").save(path)
+            return path
+        self.input._portal.screenshot.side_effect = shot
+
+    def tearDown(self):
+        self.env.stop()
+        self.dir.cleanup()
+
+    def new_request(self):
+        (__import__("pathlib").Path(self.dir.name) / "vesper-agent-turn").write_text(uuid.uuid4().hex)
+
+    def test_small_overview_and_files_removed(self):
+        self.new_request()
+        _, note = self.input.screenshot()
+        self.assertEqual(self.input.shot_size, (1024, 576))
+        self.assertIn("5 screenshots left", note)
+        self.assertEqual([p.name for p in __import__("pathlib").Path(self.dir.name).glob("*.png")], [])
+
+    def test_limit_per_request_then_reset(self):
+        from vesper_linux.hands.input import SHOTS_PER_REQUEST, InputError
+        self.new_request()
+        for _ in range(SHOTS_PER_REQUEST):
+            self.input.screenshot()
+        with self.assertRaises(InputError):
+            self.input.screenshot()
+        self.assertEqual(self.input._portal.screenshot.call_count, SHOTS_PER_REQUEST)  # the 7th never ran
+        self.new_request()
+        self.input.screenshot()  # a new request starts a new count
+
+    def test_zoom_keeps_click_coordinates(self):
+        from vesper_linux.hands.input import InputError
+        self.new_request()
+        with self.assertRaises(InputError):
+            self.input.screenshot(region=[0, 0, 100, 100])  # needs an overview first
+        self.input.screenshot()
+        image, note = self.input.screenshot(region=[512, 288, 256, 144])
+        self.assertEqual(self.input.shot_size, (1024, 576))  # clicks still use the overview
+        from PIL import Image
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(image))).size, (480, 270))  # full detail, not upscaled
+        self.assertIn("(512 + a×0.533, 288 + b×0.533)", note)

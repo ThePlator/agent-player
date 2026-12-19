@@ -57,9 +57,11 @@ TOOLS = [
     _tool("scroll", "Scroll the front window, or at a point from the latest screenshot. Positive amount scrolls down.",
           {"amount": _i("Steps; negative scrolls up."), "x": {"type": "number", "description": "Optional X."},
            "y": {"type": "number", "description": "Optional Y."}}, ("amount",)),
-    _tool("screenshot", "See the whole screen. Use when read_window can't describe something visual, or before clicking by position. "
+    _tool("screenshot", "See the screen (1024 px wide). Costly: read_window first; at most 6 per request. Use when read_window can't describe something visual, or before clicking by position. "
           "Set save when the user asked for a screenshot, so it's kept in their Pictures/Screenshots.",
-          {"save": {"type": "boolean", "description": "Keep the screenshot for the user."}}),
+          {"save": {"type": "boolean", "description": "Keep the screenshot for the user."},
+           "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                      "description": "Zoom: [x, y, width, height] in the latest full screenshot's coordinates, returned at full detail."}}),
 ]
 
 
@@ -116,7 +118,7 @@ class Server:
             if name == "scroll":
                 return text(self.input.scroll(int(num("amount") or 5), num("x"), num("y")))
             if name == "screenshot":
-                image, note = self.input.screenshot(bool(a.get("save")))
+                image, note = self.input.screenshot(bool(a.get("save")), a.get("region"))
                 return {"content": [{"type": "image", "data": image, "mimeType": "image/jpeg"}, {"type": "text", "text": note}], "isError": False}
             return text(f"Unknown tool {name}.", True)
         except (Failure, InputError) as e:

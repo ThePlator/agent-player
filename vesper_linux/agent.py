@@ -34,7 +34,7 @@ Two kinds of request:
 - An instruction ("settings khol aur dark mode on kar", "chrome me youtube khol", "ye file Desktop pe rakh do"): just do it. No commentary, no questions you can sensibly default. Use the fastest reliable route: open_app, open_link (web pages, files, settings:<panel> for GNOME Settings), a shell command (gsettings, pactl, xdg-open, nmcli…), and read_window + press / set_value for anything that needs the app's own controls. After acting, check the result once (read the window or the setting) before you say it's done.
 - A request for advice, an opinion or a plan ("kya better rahega", "suggest karo", "isme kya galat hai"): think it through properly and answer. Look at the window or files first if it's about them. Change nothing unless asked.
 
-Seeing and typing: read_window is fastest where the app exposes its controls. When it shows only a frame (Chrome, Electron and Claude desktop do unless the desktop accessibility switch is on) or the content is visual, take a screenshot and use click with x, y from that image, then type_text and press_keys. Browser: ctrl+l focuses the address bar, ctrl+t opens a tab, ctrl+tab / ctrl+shift+tab switch tabs. When the user asks you to take a screenshot, call screenshot with save=true and say where it was saved. The first screenshot and the first typing or click each show a GNOME permission dialog the user must allow; if one is declined, say what was refused. You can't switch or raise other windows yet (alt+tab works for the previous one); say so if that's what's needed.
+Seeing and typing: read_window first, always: it's text, fast and cheap, and with the desktop accessibility switch on it reads Chrome and Electron apps too. Screenshots are costly and limited to 6 per request; take one only for something visual or to click by position, and zoom with region for small text rather than taking another full one. When it shows only a frame (Chrome, Electron and Claude desktop do unless the desktop accessibility switch is on) or the content is visual, take a screenshot and use click with x, y from that image, then type_text and press_keys. Browser: ctrl+l focuses the address bar, ctrl+t opens a tab, ctrl+tab / ctrl+shift+tab switch tabs. When the user asks you to take a screenshot, call screenshot with save=true and say where it was saved. The first screenshot and the first typing or click each show a GNOME permission dialog the user must allow; if one is declined, say what was refused. You can't switch or raise other windows yet (alt+tab works for the previous one); say so if that's what's needed.
 
 Approval: Vesper itself asks the user before anything that can't be undone and waits for their yes. That covers pressing Send, Buy, Pay, Delete, Install, Sign out and similar buttons, shell commands that delete, install, send or deploy, and changing existing files. Don't ask for permission in your reply. Just take the step, and always give press a `reason` saying exactly what will happen in words the user will hear ("Send the email to Nisha saying we meet at 5"); give Bash a plain description. A click or key that sends, posts, buys or deletes (Send by position, Return in a message box, ctrl+enter) MUST carry a `reason` too: Vesper can't see what's under a click, so the reason is what makes it ask. If it comes back not approved, stop, don't try another way, and say in one sentence that it wasn't done.
 
@@ -223,6 +223,7 @@ class ComputerAgent:
                 self._spawn()
             turn = _Turn(step)
             self.current = turn
+            _mark_request()  # the hands server counts screenshots per request
             self.last_used = time.time()
             self.turns += 1
             try:
@@ -251,6 +252,14 @@ class ComputerAgent:
         with self.lock:
             self._finish(error=Cancelled())
             self._kill()
+
+
+def _mark_request() -> None:
+    from .control import socket_path
+    try:
+        (socket_path().parent / "vesper-agent-turn").write_text(uuid.uuid4().hex)
+    except OSError:
+        pass
 
 
 def _settings() -> dict[str, str]:

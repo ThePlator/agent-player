@@ -10,12 +10,16 @@ from __future__ import annotations
 
 import base64
 import io
+import os
 import time
 from pathlib import Path
 
 from .. import approval, safety
 
-SHOT_WIDTH = 1600  # screenshots are scaled to at most this wide for the agent
+SHOT_WIDTH = 1024  # an overview is scaled to this width: about 800 tokens of the agent's context, not 1,900
+ZOOM_WIDTH = 1024  # a zoomed region keeps full detail up to this width
+SHOTS_PER_REQUEST = 6  # then the agent must read text or ask, instead of looking again and again
+TURN_FILE = "vesper-agent-turn"  # in the runtime folder; the computer agent writes a new id per request
 SAVE_DIR = Path.home() / "Pictures" / "Screenshots"
 
 KEYS = {
@@ -68,6 +72,9 @@ class Input:
         self._portal = None
         self.shot_size: tuple[int, int] | None = None  # size of the last screenshot the agent saw
         self.screen_size: tuple[int, int] | None = None  # the screen in physical pixels, from that screenshot
+        self.turn: str | None = None  # the request the screenshot count belongs to
+        self.shots = 0
+        self.last_shot = 0.0
 
     @property
     def portal(self):
@@ -158,24 +165,64 @@ class Input:
         return f"Scrolled {'down' if amount > 0 else 'up'} {abs(int(amount))}."
 
     # ---- seeing ----
-    def screenshot(self, save: bool = False) -> tuple[str, str]:
-        """(base64 JPEG, note). `save`: the user asked for a screenshot, so keep the full-size file."""
+    def _count_shot(self) -> None:
+        """Up to SHOTS_PER_REQUEST screenshots per request; the count restarts with each new request."""
+        try:
+            from ..control import socket_path
+            turn = (socket_path().parent / TURN_FILE).read_text().strip()
+        except OSError:
+            turn = None
+        if turn is None and time.monotonic() - self.last_shot > 300:
+            turn = f"idle-{time.monotonic():.0f}"  # no agent marking requests: a quiet gap starts a new count
+        if turn is not None and turn != self.turn:
+            self.turn, self.shots = turn, 0
+        if self.shots >= SHOTS_PER_REQUEST:
+            raise InputError(f"That's {SHOTS_PER_REQUEST} screenshots for this request, the limit. Each one fills your memory fast. "
+                             "Use read_window to read text, or stop and tell the user in one sentence what you couldn't see.")
+        self.shots += 1
+        self.last_shot = time.monotonic()
+
+    def screenshot(self, save: bool = False, region: list | None = None) -> tuple[str, str]:
+        """(base64 JPEG, note). `save`: the user asked for a screenshot, so keep the full-size file.
+        `region`: [x, y, width, height] in the latest overview's coordinates, returned at full detail."""
+        if region is not None:
+            if not self.shot_size or not self.screen_size:
+                raise InputError("Take a full screenshot first; region is in its coordinates.")
+            try:
+                rx, ry, rw, rh = (float(v) for v in region)
+            except (TypeError, ValueError):
+                raise InputError("region is [x, y, width, height].") from None
+            if rw <= 0 or rh <= 0:
+                raise InputError("region needs a positive width and height.")
         if any(safety.mentions_blocked_app(t) for t in self.hands.open_window_names()):
             raise InputError("A WhatsApp or Telegram window is open, and Vesper never looks at those. "
                              "Ask the user to minimize it, then take the screenshot again.")
+        self._count_shot()
         from PIL import Image
 
         path = self._call(self.portal.screenshot)
+        zoom = None
         try:
             with Image.open(path) as img:
                 img = img.convert("RGB")
                 full = img.size
-                self.screen_size = full
-                if img.width > SHOT_WIDTH:
-                    img = img.resize((SHOT_WIDTH, round(img.height * SHOT_WIDTH / img.width)), Image.LANCZOS)
+                if region is not None:  # crop from the full-detail screen; clicks keep the overview's coordinates
+                    k = full[0] / self.shot_size[0]
+                    box = (max(0, round(rx * k)), max(0, round(ry * k)), min(full[0], round((rx + rw) * k)), min(full[1], round((ry + rh) * k)))
+                    if box[2] <= box[0] or box[3] <= box[1]:
+                        raise InputError("That region is off the screen.")
+                    img = img.crop(box)
+                    if img.width > ZOOM_WIDTH:
+                        img = img.resize((ZOOM_WIDTH, round(img.height * ZOOM_WIDTH / img.width)), Image.LANCZOS)
+                    zoom = (box[0] / k, box[1] / k, (box[2] - box[0]) / k / img.width)
+                else:
+                    self.screen_size = full
+                    if img.width > SHOT_WIDTH:
+                        img = img.resize((SHOT_WIDTH, round(img.height * SHOT_WIDTH / img.width)), Image.LANCZOS)
+                    self.shot_size = img.size
                 buf = io.BytesIO()
                 img.save(buf, "JPEG", quality=80)
-                self.shot_size = img.size
+                size = img.size
         finally:
             kept = None
             if save:
@@ -184,8 +231,15 @@ class Input:
                 path.replace(kept)
             else:
                 path.unlink(missing_ok=True)
-        note = (f"Screenshot {self.shot_size[0]}×{self.shot_size[1]} (screen {full[0]}×{full[1]}). "
-                "click and scroll take x, y in this image's coordinates.")
+        left = SHOTS_PER_REQUEST - self.shots
+        if zoom:
+            ox, oy, step = zoom
+            note = (f"Zoom of [{rx:.0f}, {ry:.0f}, {rw:.0f}, {rh:.0f}] at {size[0]}×{size[1]}. Clicks still use the overview's coordinates: "
+                    f"a point (a, b) here is ({ox:.0f} + a×{step:.3f}, {oy:.0f} + b×{step:.3f}) there.")
+        else:
+            note = (f"Screenshot {size[0]}×{size[1]} (screen {full[0]}×{full[1]}). click and scroll take x, y in this image's "
+                    "coordinates. For small text, zoom with region=[x, y, width, height] instead of guessing.")
+        note += f" {left} screenshot{'s' if left != 1 else ''} left for this request."
         if kept:
             note += f" Saved for the user as {kept.name} in Pictures/Screenshots."
         return base64.b64encode(buf.getvalue()).decode(), note
