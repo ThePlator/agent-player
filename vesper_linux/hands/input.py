@@ -184,6 +184,62 @@ class Input:
             time.sleep(0.06)
         return f"Clicked at ({x:.0f}, {y:.0f}). Take a screenshot or read the window to see the result."
 
+    def drag(self, x1: float, y1: float, x2: float, y2: float, app: str = "") -> str:
+        """Press at one point, move to another, release: draw a shape, move a box, resize, select an area."""
+        self._guard("", "drag")
+        if app:
+            self._target(app)
+        sx, sy, scale = self._to_desktop(x1, y1)
+        ex, ey, _ = self._to_desktop(x2, y2)
+        self._call(self.portal.move, sx, sy, scale)
+        time.sleep(0.05)
+        self._call(self.portal.button, 0x110, True)
+        try:
+            steps = 12
+            for n in range(1, steps + 1):  # in steps, so apps see a real drag, not a jump
+                self._call(self.portal.move, sx + (ex - sx) * n / steps, sy + (ey - sy) * n / steps, scale)
+                time.sleep(0.015)
+        finally:
+            self._call(self.portal.button, 0x110, False)
+        return f"Dragged from ({x1:.0f}, {y1:.0f}) to ({x2:.0f}, {y2:.0f})."
+
+    def paste_text(self, text: str, app: str) -> str:
+        """Put text on the clipboard and paste it into the front app: any language, any length, in one go."""
+        from .clipboard import ClipboardError, set_text
+        if safety.mentions_blocked_app(text):
+            raise InputError(safety.REFUSAL)
+        self._guard("", "paste")
+        self._target(app)
+        try:
+            set_text(text)
+        except ClipboardError as e:
+            raise InputError(str(e)) from e
+        time.sleep(0.2)
+        self.press_keys("ctrl+v", app=app)
+        return f"Pasted {len(text)} characters into {app}."
+
+    def draw_diagram(self, boxes: list, arrows: list, direction: str = "right", colors: dict | None = None, app: str = "Excalidraw",
+                     at: list | None = None) -> str:
+        """Lay out boxes and arrows and paste them into Excalidraw as one diagram.
+        `at`: [x, y] in the latest screenshot where the diagram should be centred (Excalidraw pastes at the pointer)."""
+        from . import diagram
+        try:
+            scene, n_boxes, n_arrows = diagram.build(boxes, arrows, direction, colors)
+        except ValueError as e:
+            raise InputError(str(e)) from e
+        self._target(app)
+        self.press_keys("esc", app=app)  # leave any drawing tool, so the paste lands as a diagram
+        if at:
+            try:
+                x, y = float(at[0]), float(at[1])
+            except (TypeError, ValueError, IndexError):
+                raise InputError("at is [x, y] from the latest screenshot.") from None
+            dx, dy, scale = self._to_desktop(x, y)
+            self._call(self.portal.move, dx, dy, scale)
+        self.paste_text(scene, app)
+        return (f"Pasted a diagram: {n_boxes} boxes, {n_arrows} arrows. Take one screenshot to check it; "
+                "move things with drag, or paste again to replace (select all with ctrl+a and delete first).")
+
     def scroll(self, amount: int, x: float | None = None, y: float | None = None) -> str:
         self._guard("", "scroll")
         if x is not None and y is not None:
