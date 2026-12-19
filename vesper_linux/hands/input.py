@@ -34,6 +34,21 @@ KEYS = {
     **{f"f{n}": 0xFFBE + n - 1 for n in range(1, 13)},
 }
 MODIFIERS = {0xFFE3, 0xFFE1, 0xFFE9, 0xFFEB}
+# Keys that act on the desktop rather than a window, so they need no target app.
+DESKTOP_KEYS = {"super", "win", "meta", "volumeup", "volumedown", "mute", "playpause", "next", "previous",
+                "brightnessup", "brightnessdown", "printscreen", "print", "alt+tab", "alt+shift+tab", "super+a", "super+v"}
+APP_ALIASES = {"chrome": "google chrome", "browser": "chrome", "terminal": "ptyxis", "calculator": "gnome-calculator",
+               "files": "nautilus", "settings": "gnome-control-center", "claude": "claude-desktop", "vs code": "code"}
+
+
+def matches_front(want: str, front: list[str]) -> bool:
+    """Is the app or window the agent means ("Google Chrome", "Calculator", "YouTube") the one in front?"""
+    want = " ".join(want.lower().split())
+    if not want or not front:
+        return False
+    haystack = " ".join(front).lower()
+    names = {want, APP_ALIASES.get(want, want)}
+    return any(n in haystack for n in names) or all(w in haystack for w in want.split())
 
 
 class InputError(Exception):
@@ -98,6 +113,16 @@ class Input:
         front = self.hands.front_names()
         return any(safety.mentions_blocked_app(t) for t in front)
 
+    def _target(self, app: str) -> None:
+        """Keys go to whichever window is in front, so check it's the one the agent means before typing.
+        On Wayland, opening an app or a link often leaves its window behind the current one."""
+        front = self.hands.front_names()
+        if matches_front(app, front):
+            return
+        shown = " — ".join(t for t in front if t) or "no window Vesper can see"
+        raise InputError(f"Nothing typed: “{app}” isn't the front window ({shown} is), so the keys would have gone there. "
+                         f"Bring {app} forward first: take a screenshot and click its window or its icon in the dock, then try again.")
+
     def _guard(self, reason: str, what: str) -> None:
         if self._front_is_blocked():
             raise InputError(safety.REFUSAL)
@@ -107,10 +132,11 @@ class Input:
                 raise InputError(f"Not done: {why} Don't try another way; tell the user it wasn't done.")
 
     # ---- keyboard ----
-    def type_text(self, text: str) -> str:
+    def type_text(self, text: str, app: str = "") -> str:
         if safety.mentions_blocked_app(text):
             raise InputError(safety.REFUSAL)
         self._guard("", "type")
+        self._target(app)
         for char in text:
             sym = keysym(char)
             self._call(self.portal.key, sym, True)
@@ -118,8 +144,12 @@ class Input:
             time.sleep(0.004)
         return f"Typed {len(text)} characters. Read the window or take a screenshot to check."
 
-    def press_keys(self, combo: str, reason: str = "") -> str:
+    def press_keys(self, combo: str, reason: str = "", app: str = "") -> str:
         syms = parse_keys(combo)
+        if self._front_is_blocked():
+            raise InputError(safety.REFUSAL)
+        if combo.replace(" ", "").lower() not in DESKTOP_KEYS:
+            self._target(app)
         self._guard(reason, f"press {combo}")
         mods = [s for s in syms if s in MODIFIERS]
         rest = [s for s in syms if s not in MODIFIERS] or mods[-1:]
