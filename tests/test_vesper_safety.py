@@ -170,7 +170,7 @@ class HandsServer(unittest.TestCase):
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
         self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
                                  "type_text", "press_keys", "click", "scroll", "screenshot", "drag", "paste_text", "draw_diagram",
-                                 "list_windows", "switch_window"})
+                                 "list_windows", "switch_window", "show_app"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -632,3 +632,51 @@ class TakeMeBack(unittest.TestCase):
         self.assertEqual((front["shell_id"], front["name"]), (7, "agent-player"))
         self.assertFalse(server._blocked_app(front))
         self.assertTrue(server._blocked_app(dict(front, name="WhatsApp", app="WhatsApp Web")))
+
+
+class FastPath(unittest.TestCase):
+    """Short, common commands skip the model; anything else still goes to the agent."""
+
+    def test_matches_short_commands(self):
+        from vesper_linux.reflex import match
+        expect = {"switch to Chrome": ("show_app", "chrome"), "Chrome dikhao.": ("show_app", "chrome"),
+                  "terminal wala window dikhao": ("show_app", "terminal"), "Calculator खोलो": ("show_app", "calculator"),
+                  "go back to the terminal": ("show_app", "terminal"), "VS Code kholo na": ("show_app", "vs code"),
+                  "volume kam kar": ("press_keys", None), "awaaz badhao": ("press_keys", None), "mute": ("press_keys", None),
+                  "screenshot le": ("screenshot", None)}
+        for text, (tool, target) in expect.items():
+            got = match(text)
+            self.assertIsNotNone(got, text)
+            self.assertEqual(got[0][0], tool, text)
+            if target:
+                self.assertEqual(got[0][1]["target"], target, text)
+
+    def test_leaves_the_rest_to_the_agent(self):
+        from vesper_linux.reflex import match
+        for text in ("chrome me youtube khol", "chrome khol aur youtube search kar", "screenshot le aur bata screen pe kya hai",
+                     "kya pending hai", "agent player wala session dikhao", "isko kholo", "open youtube.com",
+                     "show me what's waiting", "excalidraw me architecture bana", "dashboard dikhao", "kya chrome khula hai",
+                     "settings me dark mode on kar", "terminal me ls chala"):
+            self.assertIsNone(match(text), text)
+
+    def test_router_steps_are_checked(self):
+        from vesper_linux.reflex import from_router
+        self.assertEqual(from_router([{"tool": "open_link", "arg": "https://www.youtube.com/results?search_query=lofi"}], "google-chrome"),
+                         [("open_link", {"url": "https://www.youtube.com/results?search_query=lofi"}), ("show_app", {"target": "google-chrome"})])
+        self.assertEqual(from_router([{"tool": "press_keys", "arg": "VolumeUp"}]), [("press_keys", {"keys": "volumeup"})])
+        for bad in ([{"tool": "press_keys", "arg": "ctrl+w"}], [{"tool": "open_link", "arg": "file:///etc/passwd"}],
+                    [{"tool": "type_text", "arg": "hi"}], [{"tool": "show_app", "arg": ""}]):
+            self.assertIsNone(from_router(bad), bad)
+
+    @unittest.skipIf(__import__("importlib").util.find_spec("PyQt6") is None, "needs the app's venv")
+    def test_fast_path_falls_back_or_refuses(self):
+        from vesper_linux.app import Vesper
+        v = Vesper.__new__(Vesper)
+        v.stepped, v.brain, v.hands = mock.Mock(), mock.Mock(), mock.Mock()
+        v.hands.call.return_value = (True, "Opened Calculator; it's in front now.")
+        self.assertEqual(v.run_fast("calculator khol", [("show_app", {"target": "calculator"})]).text, "Done.")
+        v.hands.call.return_value = (False, "No open window or installed app called “spotify”.")
+        self.assertIsNone(v.run_fast("spotify khol", [("show_app", {"target": "spotify"})]))  # the agent tries instead
+        v.hands.call.return_value = (False, "WhatsApp aur Telegram main nahi kholta, wo aapko khud karna hoga.")
+        refused = v.run_fast("whatsapp khol", [("show_app", {"target": "whatsapp"})])
+        self.assertFalse(refused.ok)
