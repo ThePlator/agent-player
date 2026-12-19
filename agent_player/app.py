@@ -796,8 +796,32 @@ def _xdotool(*args: str) -> str:
         return ""
 
 
+def _shell_windows() -> list[dict] | None:
+    """Windows from the Vesper Windows GNOME extension (Wayland), bottom to top; None without it."""
+    import ast
+    import json as _json
+    import subprocess
+    try:
+        out = subprocess.run(["gdbus", "call", "--session", "--dest", "org.agentplayer.VesperWindows", "--object-path",
+                              "/org/agentplayer/VesperWindows", "--method", "org.agentplayer.VesperWindows.List"],
+                             capture_output=True, text=True, timeout=3)
+        if out.returncode:
+            return None
+        return _json.loads(ast.literal_eval(out.stdout.strip())[0])["windows"]
+    except (OSError, subprocess.SubprocessError, ValueError, SyntaxError, KeyError, IndexError, TypeError):
+        return None
+
+
 def _front_window_linux() -> dict | None:
-    """The focused window on Linux. Pure Wayland sessions don't expose it, so this returns None there."""
+    """The focused window on Linux: from the GNOME extension on Wayland, else xdotool (X11 or XWayland)."""
+    windows = _shell_windows()
+    if windows is not None:
+        w = next((w for w in windows if w.get("focused")), None)
+        if not w:
+            return None
+        name = (w.get("title") or w.get("app") or "your last window")[:80]
+        return dict(bundle=f"shell:{w.get('app_id') or w.get('wm_class')}", name=name, shell_id=w["id"],
+                    app=" ".join(str(w.get(k) or "") for k in ("app", "app_id", "wm_class")))
     wid = _xdotool("getactivewindow")
     if not wid.isdigit():
         return None
@@ -808,7 +832,8 @@ def _front_window_linux() -> dict | None:
 def _blocked_app(app: dict) -> bool:
     if app.get("bundle") in BLOCKED_BUNDLES:
         return True
-    return app.get("wid") is not None and any(b in app.get("name", "").lower() for b in ("whatsapp", "telegram"))
+    linux = app.get("wid") is not None or app.get("shell_id") is not None
+    return linux and any(b in (app.get("name", "") + " " + app.get("app", "")).lower() for b in ("whatsapp", "telegram"))
 
 
 @app.post("/api/focus")
@@ -831,10 +856,21 @@ def back():
     import sys
     if not _came_from:
         if sys.platform != "darwin" and _front_window_linux() is None:
-            raise HTTPException(501, "Take me back needs xdotool and an X11 session (on Wayland, apps don't share which window is in front).")
+            raise HTTPException(501, "Take me back needs the Vesper Windows GNOME extension on Wayland (./vesper.sh install, then log in again), or xdotool on X11.")
         raise HTTPException(404, "I haven't taken you anywhere yet")
     if _blocked_app(_came_from):
         raise HTTPException(403, f"You were in {_came_from['name']}; Vesper never opens it. Switch back yourself.")
+    if _came_from.get("shell_id") is not None:
+        import subprocess
+        try:
+            out = subprocess.run(["gdbus", "call", "--session", "--dest", "org.agentplayer.VesperWindows", "--object-path",
+                                  "/org/agentplayer/VesperWindows", "--method", "org.agentplayer.VesperWindows.Activate",
+                                  str(int(_came_from["shell_id"]))], capture_output=True, text=True, timeout=3).stdout
+        except (OSError, subprocess.SubprocessError):
+            out = ""
+        if "true" not in out:  # "(false,)": that window was closed
+            raise HTTPException(410, f"{_came_from['name']} isn't open any more.")
+        return dict(ok=True, name=_came_from["name"])
     if _came_from.get("wid"):
         _xdotool("windowactivate", _came_from["wid"])
         return dict(ok=True, name=_came_from["name"])

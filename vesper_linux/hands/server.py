@@ -47,6 +47,10 @@ TOOLS = [
     _tool("open_link", "Open a web page in the default browser (always a NEW tab; at most 2 per request), a file path, a mailto: draft, or a Settings panel (settings:bluetooth, settings:display, settings:sound). Only to show the user something; to look things up use WebSearch, WebFetch or gh, which open no tabs.",
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
+    _tool("list_windows", "List every window, top first: [id] app — title, with which is in front and which are minimized or on another workspace.", {}),
+    _tool("switch_window", "Bring a window to the front (unminimizing it and switching workspace if needed): by app name (Chrome, Terminal), "
+          "title words (\"Gmail\", \"agent-player\") or [id] from list_windows. Do this before typing into an app that isn't in front.",
+          {"target": _s("App name, title words, or window id.")}, ("target",)),
     _tool("type_text", "Type text into whatever has keyboard focus (click or focus the field first). Works in any app, Chrome included.",
           {"text": _s("Text to type. \\n presses Return."),
            "app": _s("The app or window you're typing into, as running_apps names it (e.g. Google Chrome, Calculator). "
@@ -133,6 +137,12 @@ class Server:
                 return text(out, not out.startswith("Opened"))
             if name == "running_apps":
                 return text(self.hands.running_apps())
+            if name == "list_windows":
+                from . import windows
+                out = windows.listing()
+                return text(out if out is not None else windows.NOT_READY, out is None)
+            if name == "switch_window":
+                return text(self.input.switch_window(str(a.get("target") or "")))
             if name == "type_text":
                 return text(self.input.type_text(str(a.get("text") or ""), str(a.get("app") or "")))
             if name == "press_keys":

@@ -9,7 +9,8 @@
   quit       quit Vesper
   check      show what works on this laptop: server, keys, microphone, speech, desktop
   shortcut   add Ctrl+Alt+Space → talk (GNOME; prints the steps for other desktops)
-  install    add Vesper to your app menu (--autostart also starts it when you log in)
+  install    add Vesper to your app menu (--autostart also starts it when you log in) and install the
+             Vesper Windows GNOME extension (switching windows on Wayland; active after the next login)
   hands      the computer agent's tool server (MCP on stdio; run with /usr/bin/python3 for AT-SPI)
   guard      the computer agent's safety hook (Claude Code PreToolUse, reads the event on stdin)
 """
@@ -66,6 +67,10 @@ def check() -> int:
     print(f"{ok(bool(shutil.which('xdotool')))} Take me back: {'xdotool found' if shutil.which('xdotool') else 'sudo apt install xdotool (X11 windows only)'}")
     hands = subprocess.run(["/usr/bin/python3", "-c", "import gi; gi.require_version('Atspi', '2.0')"], capture_output=True).returncode == 0
     print(f"{ok(hands)} computer hands (AT-SPI): {'ready' if hands else 'sudo apt install python3-gi gir1.2-atspi-2.0'}")
+    ext = extension_state()
+    print(f"{ok(ext == 'running')} switching windows: " + {"running": "Vesper Windows extension running",
+          "installed": "extension installed; log out and back in once to start it",
+          "missing": "./vesper.sh install adds the Vesper Windows GNOME extension"}[ext])
     print(f"{ok(bool(shutil.which('notify-send')))} notifications: {'notify-send found' if shutil.which('notify-send') else 'sudo apt install libnotify-bin'}")
     return 0
 
@@ -95,6 +100,39 @@ def shortcut() -> int:
     return 0
 
 
+EXTENSION = "vesper-windows@agent-player"
+
+
+def extension_state() -> str:
+    """running, installed (waiting for the next login), or missing."""
+    try:
+        probe = subprocess.run(["gdbus", "introspect", "--session", "--dest", "org.agentplayer.VesperWindows",
+                                "--object-path", "/org/agentplayer/VesperWindows"], capture_output=True, timeout=3)
+        if probe.returncode == 0:
+            return "running"
+    except (OSError, subprocess.SubprocessError):
+        pass
+    target = config.Path.home() / ".local/share/gnome-shell/extensions" / EXTENSION
+    return "installed" if target.is_dir() else "missing"
+
+
+def install_extension() -> None:
+    """Copy the Vesper Windows extension into GNOME Shell's folder and enable it (GNOME loads it at the next login)."""
+    if "gnome" not in (os.environ.get("XDG_CURRENT_DESKTOP") or "").lower():
+        print("Not GNOME: skipped the Vesper Windows extension (window switching uses clicks instead).")
+        return
+    source = config.ROOT / "vesper_linux" / "gnome-extension" / EXTENSION
+    target = config.Path.home() / ".local/share/gnome-shell/extensions" / EXTENSION
+    shutil.rmtree(target, ignore_errors=True)
+    shutil.copytree(source, target)
+    subprocess.run(["gnome-extensions", "enable", EXTENSION], capture_output=True)
+    if extension_state() == "running":
+        print("Vesper Windows extension: running.")
+    else:
+        print("Installed the Vesper Windows GNOME extension. Log out and back in once to start it "
+              "(GNOME on Wayland loads new extensions only at login).")
+
+
 def install(autostart: bool) -> int:
     entry = f"""[Desktop Entry]
 Type=Application
@@ -110,6 +148,7 @@ StartupWMClass=vesper
     apps.mkdir(parents=True, exist_ok=True)
     (apps / "vesper.desktop").write_text(entry)
     print(f"Added Vesper to your app menu ({apps / 'vesper.desktop'}).")
+    install_extension()
     if autostart:
         auto = config.Path(os.environ.get("XDG_CONFIG_HOME") or config.Path.home() / ".config") / "autostart"
         auto.mkdir(parents=True, exist_ok=True)
