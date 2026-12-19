@@ -114,9 +114,12 @@ class Orb(QWidget):
         c = QPointF(self.SIZE / 2, self.SIZE / 2)
         self.shown_level += (self.level - self.shown_level) * 0.35
         r = 26.0
-        accent = {"listening": TEAL, "thinking": IRIS, "speaking": AMBER, "error": ROSE}.get(self.state, TEAL_DEEP)
+        accent = {"listening": TEAL, "thinking": IRIS, "working": TEAL_SOFT, "waiting": AMBER, "speaking": AMBER,
+                  "error": ROSE}.get(self.state, TEAL_DEEP)
         if self.state == "listening":
             r += 7 * self.shown_level
+        elif self.state == "waiting":  # an approval waits for you: a slow amber breath
+            r += 3 * (0.5 + 0.5 * math.sin(t * 2.5))
         elif self.state == "speaking":
             r += 2.5 * (0.5 + 0.5 * math.sin(t * 6))
         # glow
@@ -136,7 +139,8 @@ class Orb(QWidget):
         p.setBrush(body)
         p.drawEllipse(c, r, r)
         # rim: turns while thinking
-        rim = QConicalGradient(c, (t * 220) % 360 if self.state == "thinking" else 90)
+        spin = {"thinking": 220, "working": 120}.get(self.state)  # working: a steadier turn while it acts on screen
+        rim = QConicalGradient(c, (t * spin) % 360 if spin else 90)
         for i, col in enumerate((TEAL, TEXT, TEAL_SOFT, AMBER, TEXT, TEAL)):
             rim.setColorAt(i / 5, hex_color(col, 0.9 if self.state != "idle" else 0.45))
         p.setBrush(Qt.BrushStyle.NoBrush)
