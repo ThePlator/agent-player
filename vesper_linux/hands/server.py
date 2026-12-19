@@ -44,13 +44,33 @@ TOOLS = [
     _tool("open_link", "Open a web page in the default browser, a file path, a mailto: draft, or a Settings panel (settings:bluetooth, settings:display, settings:sound).",
           {"url": _s("The link.")}, ("url",)),
     _tool("running_apps", "List open apps and their window titles; * marks the front one.", {}),
+    _tool("type_text", "Type text into whatever has keyboard focus (click or focus the field first). Works in any app, Chrome included.",
+          {"text": _s("Text to type. \\n presses Return.")}, ("text",)),
+    _tool("press_keys", "Press a key or shortcut in the front app, e.g. return, esc, tab, ctrl+t, ctrl+l, alt+tab, ctrl+shift+n, down, f5, super, volumeup. "
+          "If the key sends, posts, buys or deletes something (Return in a message box, ctrl+enter to send), give `reason`: the user is asked first.",
+          {"keys": _s("Keys joined with +."), "reason": _s("Only when the key sends, posts, buys or deletes: what will happen, in words the user will hear.")}, ("keys",)),
+    _tool("click", "Click at a point from the latest screenshot (x, y in that image's pixels). "
+          "If the click sends, posts, buys or deletes something, give `reason`: the user is asked first.",
+          {"x": {"type": "number", "description": "X in the screenshot."}, "y": {"type": "number", "description": "Y in the screenshot."},
+           "count": _i("1 for a click, 2 for a double click."), "right": {"type": "boolean", "description": "Right click."},
+           "reason": _s("Only when the click sends, posts, buys or deletes: what will happen, in words the user will hear.")}, ("x", "y")),
+    _tool("scroll", "Scroll the front window, or at a point from the latest screenshot. Positive amount scrolls down.",
+          {"amount": _i("Steps; negative scrolls up."), "x": {"type": "number", "description": "Optional X."},
+           "y": {"type": "number", "description": "Optional Y."}}, ("amount",)),
+    _tool("screenshot", "See the screen (1024 px wide). Costly: read_window first; at most 6 per request. Use when read_window can't describe something visual, or before clicking by position. "
+          "Set save when the user asked for a screenshot, so it's kept in their Pictures/Screenshots.",
+          {"save": {"type": "boolean", "description": "Keep the screenshot for the user."},
+           "region": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+                      "description": "Zoom: [x, y, width, height] in the latest full screenshot's coordinates, returned at full detail."}}),
 ]
 
 
 class Server:
     def __init__(self):
         from .atspi import Hands
+        from .input import Input
         self.hands = Hands()
+        self.input = Input(self.hands)
 
     def call(self, name: str, a: dict) -> dict:
         def text(s: str, error: bool = False) -> dict:
@@ -61,6 +81,13 @@ class Server:
             return text(safety.REFUSAL, True)
         from . import apps
         from .atspi import Failure
+        from .input import InputError
+
+        def num(key: str):
+            try:
+                return float(a[key]) if a.get(key) is not None else None
+            except (TypeError, ValueError):
+                return None
         try:
             hid = int(a.get("id", -1)) if str(a.get("id", "")).lstrip("-").isdigit() else -1
             if name == "read_window":
@@ -79,8 +106,22 @@ class Server:
                 return text(out, not out.startswith("Opened"))
             if name == "running_apps":
                 return text(self.hands.running_apps())
+            if name == "type_text":
+                return text(self.input.type_text(str(a.get("text") or "")))
+            if name == "press_keys":
+                return text(self.input.press_keys(str(a.get("keys") or ""), str(a.get("reason") or "")))
+            if name == "click":
+                x, y = num("x"), num("y")
+                if x is None or y is None:
+                    return text("x and y are required.", True)
+                return text(self.input.click(x, y, int(num("count") or 1), bool(a.get("right")), str(a.get("reason") or "")))
+            if name == "scroll":
+                return text(self.input.scroll(int(num("amount") or 5), num("x"), num("y")))
+            if name == "screenshot":
+                image, note = self.input.screenshot(bool(a.get("save")), a.get("region"))
+                return {"content": [{"type": "image", "data": image, "mimeType": "image/jpeg"}, {"type": "text", "text": note}], "isError": False}
             return text(f"Unknown tool {name}.", True)
-        except Failure as e:
+        except (Failure, InputError) as e:
             return text(str(e), True)
         except Exception as e:  # a dead window or a broken app must not take the server down
             return text(f"{type(e).__name__}: {e}", True)
@@ -104,17 +145,28 @@ class Server:
 
 
 def run() -> int:
+    import os
+    import select
+
     server = Server()
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    fd = sys.stdin.fileno()
+    pending = b""
+    while True:
+        while b"\n" in pending:  # every complete line first: select can't see what's already read
+            raw, pending = pending.split(b"\n", 1)
+            try:
+                message = json.loads(raw.decode("utf-8", "replace"))
+            except ValueError:
+                continue
+            reply = server.handle(message)
+            if reply is not None:
+                sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+                sys.stdout.flush()
+        ready, _, _ = select.select([fd], [], [], 10)
+        if not ready:  # quiet: end an idle remote-control session, which takes GNOME's indicator away
+            server.input.idle()
             continue
-        try:
-            message = json.loads(line)
-        except ValueError:
-            continue
-        reply = server.handle(message)
-        if reply is not None:
-            sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
-            sys.stdout.flush()
-    return 0
+        chunk = os.read(fd, 65536)
+        if not chunk:
+            return 0
+        pending += chunk

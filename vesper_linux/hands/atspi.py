@@ -95,6 +95,23 @@ class Hands:
                     return app, w
         return None
 
+    def front_names(self) -> list[str]:
+        """The front app's name and its active window's title (for the WhatsApp and Telegram check)."""
+        found = self._front()
+        if not found:
+            return []
+        app, window = found
+        return [_safe(app.get_name, "") or "", _safe(window.get_name, "") or ""]
+
+    def open_window_names(self) -> list[str]:
+        """App name and title of every window that isn't minimized."""
+        names = []
+        for app in self._apps():
+            for w in self._windows(app):
+                if not _has(w, S.ICONIFIED):
+                    names.append(f"{_safe(app.get_name, '') or ''} — {_safe(w.get_name, '') or ''}")
+        return names
+
     def running_apps(self) -> str:
         front = self._front()
         lines = []

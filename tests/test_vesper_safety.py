@@ -5,12 +5,15 @@ Run: python3 -m unittest discover tests
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
 import socket
 import tempfile
 import threading
 import unittest
+import uuid
 from unittest import mock
 
 from vesper_linux import approval, guard, safety
@@ -164,7 +167,8 @@ class HandsServer(unittest.TestCase):
         self.assertEqual(init["result"]["serverInfo"]["name"], "vesper-linux")
         self.assertIsNone(self.s.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}))
         names = {t["name"] for t in self.s.handle({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})["result"]["tools"]}
-        self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps"})
+        self.assertEqual(names, {"read_window", "press", "set_value", "focus", "open_app", "open_link", "running_apps",
+                                 "type_text", "press_keys", "click", "scroll", "screenshot"})
 
     def test_blocked_words_never_reach_the_hands(self):
         for name, args in (("open_app", {"name": "WhatsApp"}), ("open_link", {"url": "https://web.telegram.org"}),
@@ -330,3 +334,110 @@ class Watching(unittest.TestCase):
         self.assertNotIn("watch", vesper._schema(False)["properties"]["action"]["enum"])
         self.assertIn("watch", vesper._schema(True, True)["properties"]["action"]["enum"])
         self.assertNotIn("project", vesper.SCHEMA["properties"])
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class KeysAndScreens(unittest.TestCase):
+    def test_keys(self):
+        from vesper_linux.hands.input import InputError, keysym, parse_keys
+        self.assertEqual(parse_keys("ctrl+t"), [0xFFE3, ord("t")])
+        self.assertEqual(parse_keys("Ctrl + Shift + N"), [0xFFE3, 0xFFE1, ord("n")])
+        self.assertEqual(parse_keys("cmd+l"), [0xFFE3, ord("l")])  # Mac habit → Ctrl
+        self.assertEqual(parse_keys("return"), [0xFF0D])
+        self.assertEqual(keysym("क"), 0x01000000 + ord("क"))
+        self.assertEqual(keysym("\n"), 0xFF0D)
+        with self.assertRaises(InputError):
+            parse_keys("hyper+banana")
+
+    def fake_input(self, front, windows):
+        from vesper_linux.hands.input import Input
+        hands = mock.Mock()
+        hands.front_names.return_value = front
+        hands.open_window_names.return_value = windows
+        i = Input(hands)
+        i._portal = mock.Mock()
+        return i
+
+    def test_never_types_or_clicks_into_whatsapp(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["Google Chrome", "(3) WhatsApp"], [])
+        for act in (lambda: i.type_text("hi"), lambda: i.press_keys("return"), lambda: i.click(10, 10), lambda: i.scroll(3)):
+            with self.assertRaises(InputError):
+                act()
+        i._portal.key.assert_not_called()
+        i._portal.button.assert_not_called()
+
+    def test_no_screenshot_while_whatsapp_is_open(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["ptyxis", "Terminal"], ["Google Chrome — web.whatsapp.com - Sameer", "ptyxis — Terminal"])
+        with self.assertRaises(InputError):
+            i.screenshot()
+        i._portal.screenshot.assert_not_called()
+
+    def test_sending_key_waits_for_yes(self):
+        from vesper_linux.hands.input import InputError
+        i = self.fake_input(["Google Chrome", "Gmail"], [])
+        with mock.patch.object(approval, "request", return_value=(False, "The user said no.")) as ask:
+            with self.assertRaises(InputError):
+                i.press_keys("ctrl+return", reason="Send the email to Nisha")
+        ask.assert_called_once_with("Send the email to Nisha")
+        i._portal.key.assert_not_called()
+
+
+@unittest.skipIf(_atspi is None, "needs PyGObject")
+class ScreenshotBudget(unittest.TestCase):
+    """Screenshots fill the agent's memory: small by default, zoom for detail, at most 6 per request."""
+
+    def setUp(self):
+        from PIL import Image
+        self.dir = tempfile.TemporaryDirectory()
+        self.env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": self.dir.name})
+        self.env.start()
+        from vesper_linux.hands.input import Input
+        hands = mock.Mock()
+        hands.open_window_names.return_value = ["ptyxis — Terminal"]
+        self.input = Input(hands)
+        self.input._portal = mock.Mock()
+
+        def shot():
+            path = __import__("pathlib").Path(self.dir.name) / f"s{uuid.uuid4().hex}.png"
+            Image.new("RGB", (1920, 1080), "white").save(path)
+            return path
+        self.input._portal.screenshot.side_effect = shot
+
+    def tearDown(self):
+        self.env.stop()
+        self.dir.cleanup()
+
+    def new_request(self):
+        (__import__("pathlib").Path(self.dir.name) / "vesper-agent-turn").write_text(uuid.uuid4().hex)
+
+    def test_small_overview_and_files_removed(self):
+        self.new_request()
+        _, note = self.input.screenshot()
+        self.assertEqual(self.input.shot_size, (1024, 576))
+        self.assertIn("5 screenshots left", note)
+        self.assertEqual([p.name for p in __import__("pathlib").Path(self.dir.name).glob("*.png")], [])
+
+    def test_limit_per_request_then_reset(self):
+        from vesper_linux.hands.input import SHOTS_PER_REQUEST, InputError
+        self.new_request()
+        for _ in range(SHOTS_PER_REQUEST):
+            self.input.screenshot()
+        with self.assertRaises(InputError):
+            self.input.screenshot()
+        self.assertEqual(self.input._portal.screenshot.call_count, SHOTS_PER_REQUEST)  # the 7th never ran
+        self.new_request()
+        self.input.screenshot()  # a new request starts a new count
+
+    def test_zoom_keeps_click_coordinates(self):
+        from vesper_linux.hands.input import InputError
+        self.new_request()
+        with self.assertRaises(InputError):
+            self.input.screenshot(region=[0, 0, 100, 100])  # needs an overview first
+        self.input.screenshot()
+        image, note = self.input.screenshot(region=[512, 288, 256, 144])
+        self.assertEqual(self.input.shot_size, (1024, 576))  # clicks still use the overview
+        from PIL import Image
+        self.assertEqual(Image.open(io.BytesIO(base64.b64decode(image))).size, (480, 270))  # full detail, not upscaled
+        self.assertIn("(512 + a×0.533, 288 + b×0.533)", note)
